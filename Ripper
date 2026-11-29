@@ -1,0 +1,832 @@
+
+local SpawnerURL = "https://raw.githubusercontent.com/RegularVynixu/Utilities/main/Doors/Entity%20Spawner/V2/Source.lua"
+local AchievementURL = "https://raw.githubusercontent.com/RegularVynixu/Utilities/main/Doors/Custom%20Achievements/Source.lua"
+
+local success, spawner = pcall(function()
+    return loadstring(game:HttpGet(SpawnerURL))()
+end)
+
+if not success or not spawner then
+    warn("[RIPPER] Failed to load spawner:", spawner)
+    return
+end
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local entity
+
+local roomExitSequenceStarted = false
+local detectionTimerStarted = false
+local customDamageTriggered = false
+local damageEffectsStarted = false
+local damageSequenceResolved = false
+local billboardMonitorStarted = false
+local soundControllerPart
+
+local CUSTOM_DAMAGE_RANGE = 60
+local CUSTOM_DAMAGE_AMOUNT = 125
+local CUSTOM_DAMAGE_DELAY = 3
+
+local DEATH_HINTS = {
+    "You died who you call Ripper...",
+    "You can tell his presence by the lights and his scream.",
+    "Hide when does this!"
+}
+
+local function isPlayerHoldingCrucifix()
+    local character = player.Character
+    local tool = character and character:FindFirstChildOfClass("Tool")
+
+    if not tool then
+        return false
+    end
+
+    if tool.Name == "Crucifix" then
+        return true
+    end
+
+    local tagged = false
+
+    pcall(function()
+        tagged = tool:HasTag("Crucifix")
+    end)
+
+    return tagged
+end
+
+local function isRipperBeingCrucified()
+    local model = entity and entity.Model
+    return model ~= nil and model:GetAttribute("BeingBanished") == true
+end
+
+local function shouldCancelDamageForCrucifix()
+    if isPlayerHoldingCrucifix() then
+        print("[RIPPER] Damage cancelled: equipped Crucifix.")
+        return true
+    end
+
+    if isRipperBeingCrucified() then
+        print("[RIPPER] Damage cancelled: Ripper is being banished.")
+        return true
+    end
+
+    return false
+end
+
+local function findFirstPart(model)
+    if model then
+        for _, object in ipairs(model:GetDescendants()) do
+            if object:IsA("BasePart") then
+                return object
+            end
+        end
+    end
+end
+
+local function findSoundControllerPart()
+    return findFirstPart(entity and entity.Model)
+end
+
+local function stopControllerPartSounds()
+    soundControllerPart = findSoundControllerPart()
+
+    if not soundControllerPart then
+        warn("[RIPPER] No sound controller part found.")
+        return
+    end
+
+    for _, object in ipairs(soundControllerPart:GetDescendants()) do
+        if object:IsA("Sound") and not object.PlayOnRemove then
+            object:Stop()
+        end
+    end
+end
+
+local function playControllerPartSounds()
+    if not soundControllerPart or not soundControllerPart.Parent then
+        soundControllerPart = findSoundControllerPart()
+    end
+
+    if not soundControllerPart then
+        warn("[RIPPER] Cannot play sounds: controller part not found.")
+        return
+    end
+
+    for _, object in ipairs(soundControllerPart:GetDescendants()) do
+        if object:IsA("Sound") and not object.PlayOnRemove then
+            object:Play()
+        end
+    end
+end
+
+local function destroySoundControllerAttachment()
+    if not soundControllerPart or not soundControllerPart.Parent then
+        soundControllerPart = findSoundControllerPart()
+    end
+
+    if not soundControllerPart then
+        return
+    end
+
+    for _, object in ipairs(soundControllerPart:GetDescendants()) do
+        if object:IsA("Attachment") and object.Name == "Attachment" then
+            object:Destroy()
+            print("[RIPPER] Destroyed Attachment in sound controller part.")
+        end
+    end
+end
+
+local function playGitSound(url, filename, volume)
+    task.spawn(function()
+        local ok, err = pcall(function()
+            assert(writefile, "writefile is unavailable")
+            local assetFunction = getcustomasset or getsynasset
+            assert(assetFunction, "Custom asset loading is unavailable")
+
+            writefile(filename .. ".mp3", game:HttpGet(url))
+
+            local sound = Instance.new("Sound")
+            sound.Name = filename
+            sound.SoundId = assetFunction(filename .. ".mp3")
+            sound.Volume = volume or 1
+            sound.Parent = workspace
+            sound:Play()
+
+            sound.Ended:Connect(function()
+                sound:Destroy()
+            end)
+        end)
+
+        if not ok then
+            warn("[RIPPER] Sound failed:", filename, err)
+        end
+    end)
+end
+
+local function playDamageTimerSound()
+    local sound = Instance.new("Sound")
+    sound.Name = "RipperDamageTimerSound"
+    sound.SoundId = "rbxassetid://7017782324"
+    sound.Volume = 1
+    sound.Parent = workspace
+    sound:Play()
+
+    sound.Ended:Connect(function()
+        sound:Destroy()
+    end)
+end
+
+local function addRipperTimerBillboard()
+    local model = entity and entity.Model
+
+    if not model or not model.Parent then
+        warn("[RIPPER] Cannot create BillboardGui: model not found.")
+        return
+    end
+
+    local part = model.PrimaryPart or findFirstPart(model)
+
+    if not part or not part.Parent then
+        warn("[RIPPER] Cannot create BillboardGui: no valid BasePart found.")
+        return
+    end
+
+    local billboard = model:FindFirstChild("BillboardGuiNew", true)
+
+    if billboard and not billboard:IsA("BillboardGui") then
+        billboard:Destroy()
+        billboard = nil
+    end
+
+    if not billboard then
+        billboard = Instance.new("BillboardGui")
+        billboard.Name = "BillboardGuiNew"
+    end
+
+    billboard.Adornee = part
+    billboard.Enabled = true
+    billboard.AlwaysOnTop = not isRipperBeingCrucified()
+    billboard.LightInfluence = 0
+    billboard.MaxDistance = 100
+    billboard.Size = UDim2.fromOffset(200, 150)
+    billboard.SizeOffset = Vector2.zero
+    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.StudsOffsetWorldSpace = Vector3.zero
+    billboard.ExtentsOffset = Vector3.zero
+    billboard.ExtentsOffsetWorldSpace = Vector3.zero
+    billboard.Brightness = 1
+    billboard.Parent = part
+
+    local image = billboard:FindFirstChild("ImageLabel")
+
+    if not image then
+        image = Instance.new("ImageLabel")
+        image.Name = "ImageLabel"
+    end
+
+    image.Size = UDim2.fromScale(1, 1)
+    image.AnchorPoint = Vector2.zero
+    image.Position = UDim2.fromScale(0, 0)
+    image.BackgroundTransparency = 1
+    image.BorderMode = Enum.BorderMode.Outline
+    image.BorderSizePixel = 1
+    image.Image = "rbxassetid://86308434164670"
+    image.ImageTransparency = 0
+    image.ScaleType = Enum.ScaleType.Fit
+    image.Visible = true
+    image.Parent = billboard
+
+    print("[RIPPER] Timer BillboardGui created successfully.")
+
+    return billboard
+end
+
+local function startBillboardCrucifixMonitor()
+    if billboardMonitorStarted then
+        return
+    end
+
+    billboardMonitorStarted = true
+
+    task.spawn(function()
+        local wasCrucified = false
+
+        while entity and entity:IsAlive() do
+            local model = entity.Model
+
+            if model and model.Parent then
+                local crucified = isRipperBeingCrucified()
+                local billboard = model:FindFirstChild("BillboardGuiNew", true)
+
+                if crucified then
+                    billboard = addRipperTimerBillboard()
+
+                    if billboard then
+                        billboard.AlwaysOnTop = false
+                    end
+
+                    if not wasCrucified then
+                        destroySoundControllerAttachment()
+                    end
+                elseif billboard and billboard:IsA("BillboardGui") then
+                    billboard.AlwaysOnTop = true
+                end
+
+                wasCrucified = crucified
+            end
+
+            task.wait(0.1)
+        end
+
+        billboardMonitorStarted = false
+    end)
+end
+
+local function setDeathCause()
+    pcall(function()
+        local stats = ReplicatedStorage:FindFirstChild("GameStats")
+        local playerStats = stats and stats:FindFirstChild("Player_" .. player.Name)
+        local total = playerStats and playerStats:FindFirstChild("Total")
+        local cause = total and total:FindFirstChild("DeathCause")
+
+        if cause then
+            cause.Value = "Ripper"
+        end
+    end)
+end
+
+local function isCharacterHiding(character)
+    return character:GetAttribute("Hiding") == true
+end
+
+local function hasLineOfSight(model, character, root)
+    if not model or not model.Parent then
+        return false
+    end
+
+    local origin = model:GetPivot().Position
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = true
+    params.FilterDescendantsInstances = {character, model}
+
+    return workspace:Raycast(origin, root.Position - origin, params) == nil
+end
+
+local function showDeathHints()
+    task.spawn(function()
+        pcall(function()
+            local remotes = ReplicatedStorage:FindFirstChild("RemotesFolder")
+            local deathHint = remotes and remotes:FindFirstChild("DeathHint")
+
+            if deathHint and firesignal then
+                firesignal(deathHint.OnClientEvent, DEATH_HINTS, "Blue")
+            else
+                warn("[RIPPER] Could not display custom death hints.")
+            end
+        end)
+    end)
+end
+
+local cc = Lighting:FindFirstChild("MainColorCorrection")
+
+if not cc then
+    cc = Instance.new("ColorCorrectionEffect")
+    cc.Name = "MainColorCorrection"
+    cc.Parent = Lighting
+end
+
+cc.TintColor = Color3.fromRGB(255, 0, 0)
+cc.Contrast = 1
+
+TweenService:Create(cc, TweenInfo.new(1.5), {
+    Contrast = 0
+}):Play()
+
+TweenService:Create(cc, TweenInfo.new(6), {
+    TintColor = Color3.fromRGB(255, 255, 255)
+}):Play()
+
+entity = spawner.Create({
+    Entity = {
+        Name = "Ripper",
+        Asset = "rbxassetid://13942047057",
+        HeightOffset = 0
+    },
+
+    Lights = {
+        Flicker = {
+            Enabled = false,
+            Duration = 1
+        },
+        Shatter = true,
+        Repair = false
+    },
+
+    CameraShake = {
+        Enabled = true,
+        Range = 100,
+        Values = {2.5, 20, 0.5, 1}
+    },
+
+    Movement = {
+        Speed = 154,
+        Delay = 8,
+        Reversed = false
+    },
+
+    Rebounding = {
+        Enabled = false
+    },
+
+    Damage = {
+        Enabled = true,
+        Range = 60,
+        Amount = 0,
+        IgnoreHiding = false
+    },
+
+    Crucifixion = {
+        Type = "Guiding",
+        Enabled = true,
+        Range = 60,
+        Resist = false,
+        Break = true
+    },
+
+    Death = {
+        Type = "Guiding",
+        Hints = DEATH_HINTS,
+        Cause = "Ripper"
+    }
+})
+
+local function stopRipper()
+    pcall(function()
+        if entity.Config and entity.Config.Movement then
+            entity.Config.Movement.Speed = 0
+        end
+    end)
+
+    local model = entity.Model
+
+    if model and model.Parent then
+        model:SetAttribute("Paused", true)
+
+        for _, object in ipairs(model:GetDescendants()) do
+            if object:IsA("Sound") then
+                if not object.PlayOnRemove then
+                    pcall(function()
+                        object:Destroy()
+                    end)
+                end
+            elseif object:IsA("BasePart") then
+                pcall(function()
+                    object.AssemblyLinearVelocity = Vector3.zero
+                    object.AssemblyAngularVelocity = Vector3.zero
+                    object.Anchored = true
+                end)
+            end
+        end
+    end
+
+    local sound = workspace:FindFirstChild("rippermoving")
+
+    if sound then
+        sound:Stop()
+    end
+end
+
+local function moveRipperFiveStudsBack(roomExit)
+    local model = entity.Model
+
+    if not model or not model.Parent or not roomExit then
+        return
+    end
+
+    local pivot = model:GetPivot()
+    local offset = pivot.Position - roomExit.Position
+
+    if offset.Magnitude < 0.001 then
+        offset = -roomExit.CFrame.LookVector
+    else
+        offset = offset.Unit
+    end
+
+    model:PivotTo(
+        CFrame.new(roomExit.Position + offset * 5) *
+        (pivot - pivot.Position)
+    )
+end
+
+local function freezePlayer()
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+
+    if humanoid then
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
+        humanoid.WalkSpeed = 0
+        humanoid.JumpPower = 0
+        humanoid.JumpHeight = 0
+        humanoid.AutoRotate = false
+    end
+
+    if root then
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        root.Anchored = true
+    end
+end
+
+local function forceCameraToRipper(duration)
+    local camera = workspace.CurrentCamera
+    local model = entity.Model
+
+    if not camera or not model or not model.Parent then
+        return
+    end
+
+    local previousType = camera.CameraType
+    local previousSubject = camera.CameraSubject
+    camera.CameraType = Enum.CameraType.Scriptable
+
+    local startTime = tick()
+
+    while tick() - startTime < duration do
+        model = entity.Model
+
+        if not model or not model.Parent then
+            break
+        end
+
+        camera = workspace.CurrentCamera
+
+        if not camera then
+            break
+        end
+
+        camera.CFrame = CFrame.lookAt(
+            camera.CFrame.Position,
+            model:GetPivot().Position
+        )
+
+        RunService.RenderStepped:Wait()
+    end
+
+    camera = workspace.CurrentCamera
+
+    if camera then
+        camera.CameraType = previousType
+
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+        if humanoid and humanoid.Health > 0 then
+            camera.CameraSubject = previousSubject or humanoid
+        end
+    end
+end
+
+local function startDamageEffects()
+    if damageEffectsStarted then
+        return
+    end
+
+    damageEffectsStarted = true
+    setDeathCause()
+
+    playGitSound(
+        "https://github.com/Kotyara19k-Doorsspawner/Random-files/raw/main/Y2meta.app%20-%20Doors%20HardCore%20Mode_%201%20ripper%20part%20sound%20(320%20kbps).mp3",
+        "Ripper5Sound",
+        1
+    )
+
+    task.wait(1.5)
+
+    playGitSound(
+        "https://github.com/Kotyara19k-Doorsspawner/Random-files/raw/main/Y2meta.app%20-%20Doors%20Hardcore%20Mode_%20Ripperscare%20part%202%20sound%20(320%20kbps).mp3",
+        "Ripper6Sound",
+        1
+    )
+
+    pcall(function()
+        local gui = player:FindFirstChildOfClass("PlayerGui")
+        local mainUI = gui and gui:FindFirstChild("MainUI")
+        local drip = mainUI and mainUI:FindFirstChild("Drip")
+
+        if drip and (drip:IsA("ImageLabel") or drip:IsA("ImageButton")) then
+            drip.Image = "rbxassetid://236542974"
+            drip.Visible = true
+            drip.ImageTransparency = 1
+
+            local tween = TweenService:Create(
+                drip,
+                TweenInfo.new(2, Enum.EasingStyle.Linear),
+                {ImageTransparency = 0}
+            )
+
+            tween:Play()
+            tween.Completed:Wait()
+            task.wait(1)
+            drip:Destroy()
+        end
+    end)
+end
+
+local function applyVynixuStyleDamage()
+    if customDamageTriggered then
+        damageSequenceResolved = true
+        return
+    end
+
+    if shouldCancelDamageForCrucifix() then
+        damageSequenceResolved = true
+        print("[RIPPER] Damage sequence cancelled by Crucifix protection.")
+        return
+    end
+
+    customDamageTriggered = true
+
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+    if not humanoid or humanoid.Health <= 0 then
+        damageSequenceResolved = true
+        warn("[RIPPER] Damage skipped: player is already dead.")
+        return
+    end
+
+    local newHealth = math.max(0, humanoid.Health - CUSTOM_DAMAGE_AMOUNT)
+    humanoid.Health = newHealth
+    damageSequenceResolved = true
+
+    print("[RIPPER] Custom delayed damage applied:", CUSTOM_DAMAGE_AMOUNT)
+    print("[RIPPER] New health:", newHealth)
+
+    pcall(function()
+        entity:RunCallback("OnDamagePlayer", newHealth)
+    end)
+
+    if newHealth <= 0 then
+        setDeathCause()
+        showDeathHints()
+    end
+
+    local model = entity.Model
+
+    if model and model.Parent then
+        pcall(function()
+            entity:Despawn()
+        end)
+
+        if model.Parent then
+            model:Destroy()
+        end
+    end
+end
+
+entity:SetCallback("OnSpawned", function()
+    print("[RIPPER] Spawned")
+    stopControllerPartSounds()
+    startBillboardCrucifixMonitor()
+end)
+
+entity:SetCallback("OnStartMoving", function()
+    print("[RIPPER] Moving")
+    playControllerPartSounds()
+
+    playGitSound(
+        "https://github.com/Kotyara19k-Doorsspawner/Random-files/raw/main/Y2meta.app%20-%20Ripper%20Has%20Moving%20Sound%20(320%20kbps).mp3?raw=true",
+        "rippermoving",
+        10
+    )
+
+    task.spawn(function()
+        while entity:IsAlive() and not roomExitSequenceStarted do
+            task.wait(0.1)
+
+            if not entity:IsAlive() then
+                break
+            end
+
+            local model = entity.Model
+
+            if not model or not model.Parent then
+                break
+            end
+
+            local gameData = ReplicatedStorage:FindFirstChild("GameData")
+            local latestRoom = gameData and gameData:FindFirstChild("LatestRoom")
+            local foundRoomExit
+
+            if latestRoom then
+                for _, object in ipairs(workspace:GetDescendants()) do
+                    if object.Name == "RoomExit"
+                        and object:IsA("BasePart")
+                        and object.Parent
+                        and object.Parent.Name == tostring(latestRoom.Value)
+                        and (model:GetPivot().Position - object.Position).Magnitude <= 10 then
+
+                        foundRoomExit = object
+                        break
+                    end
+                end
+            end
+
+            if foundRoomExit then
+                roomExitSequenceStarted = true
+                print("[RIPPER] Near RoomExit")
+
+                moveRipperFiveStudsBack(foundRoomExit)
+
+                for _, object in ipairs(model:GetDescendants()) do
+                    if object:IsA("Sound")
+                        and object.Name == "Door Murder"
+                        and object.PlayOnRemove then
+
+                        pcall(function()
+                            object:Destroy()
+                        end)
+                    end
+                end
+
+                stopRipper()
+                task.wait(3)
+
+                while detectionTimerStarted and not damageSequenceResolved do
+                    task.wait(0.05)
+                end
+
+                if entity:IsAlive() then
+                    entity:Despawn()
+                end
+
+                print("[RIPPER] RoomExit despawn sequence finished")
+                break
+            end
+        end
+    end)
+
+    task.spawn(function()
+        while entity:IsAlive()
+            and not detectionTimerStarted
+            and not customDamageTriggered do
+
+            task.wait(0.05)
+
+            local model = entity.Model
+
+            if not model or not model.Parent then
+                break
+            end
+
+            if shouldCancelDamageForCrucifix() then
+                continue
+            end
+
+            local character = player.Character
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            local root = character and (
+                character:FindFirstChild("HumanoidRootPart")
+                or character.PrimaryPart
+            )
+
+            if not character or not humanoid or not root or humanoid.Health <= 0 then
+                continue
+            end
+
+            if isCharacterHiding(character) then
+                continue
+            end
+
+            local distance = (model:GetPivot().Position - root.Position).Magnitude
+
+            if distance <= CUSTOM_DAMAGE_RANGE
+                and hasLineOfSight(model, character, root) then
+
+                if shouldCancelDamageForCrucifix() then
+                    continue
+                end
+
+                detectionTimerStarted = true
+                damageSequenceResolved = false
+
+                print("[RIPPER] Requirements met. Starting 3-second sequence.")
+
+                playDamageTimerSound()
+                addRipperTimerBillboard()
+                stopRipper()
+                freezePlayer()
+
+                task.spawn(function()
+                    forceCameraToRipper(CUSTOM_DAMAGE_DELAY)
+                end)
+
+                task.spawn(startDamageEffects)
+
+                task.wait(CUSTOM_DAMAGE_DELAY)
+                applyVynixuStyleDamage()
+                break
+            end
+        end
+    end)
+end)
+
+entity:SetCallback("OnDamagePlayer", function(newHealth)
+    if newHealth <= 0 then
+        setDeathCause()
+    end
+end)
+
+entity:SetCallback("OnDespawned", function()
+    print("[RIPPER] Despawned")
+
+    local achievementSuccess, achievementGiver = pcall(function()
+        return loadstring(game:HttpGet(AchievementURL))()
+    end)
+
+    if not achievementSuccess or not achievementGiver then
+        warn("[RIPPER] Failed to load achievement giver:", achievementGiver)
+        return
+    end
+
+    local achievementCallSuccess, err = pcall(function()
+        achievementGiver({
+            Title = "Torn Apart",
+            Desc = "Dont leave to early..",
+            Reason = "Encounter Ripper.",
+            Image = "rbxassetid://17702317077"
+        })
+    end)
+
+    if not achievementCallSuccess then
+        warn("[RIPPER] Failed to display achievement:", err)
+    end
+end)
+
+task.spawn(function()
+    local Warn = Instance.new("ColorCorrectionEffect", Lighting)
+
+    Warn.TintColor = Color3.fromRGB(255, 255, 255)
+
+    TweenService:Create(Warn, TweenInfo.new(3), {
+        TintColor = Color3.fromRGB(255, 0, 0)
+    }):Play()
+
+    task.wait(3.5)
+
+    TweenService:Create(Warn, TweenInfo.new(30), {
+        TintColor = Color3.fromRGB(255, 255, 255),
+        Saturation = 0,
+        Contrast = 0
+    }):Play()
+end)
+
+entity:Run()
