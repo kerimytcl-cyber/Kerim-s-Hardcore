@@ -35,7 +35,6 @@ CustomGitSound("https://github.com/Anctarus7105/Custom-Sounds/raw/main/ReboundWa
 wait(0)
 
 local maxRebounds = 3
-local maxLoadRetries = 10
 
 local cameraShaker = require(game.ReplicatedStorage.CameraShaker)
 local camera = workspace.CurrentCamera
@@ -45,75 +44,51 @@ local camShake = cameraShaker.new(Enum.RenderPriority.Camera.Value, function(cf)
 end)
 
 function LoadCustomInstance(assetId, parent)
-    local model
-    local attempts = 0
+    local success, result = pcall(function()
+        return game:GetObjects("rbxassetid://" .. assetId)[1]
+    end)
 
-    while not model do
-        if attempts >= maxLoadRetries then
-            warn("❌ [LoadCustomInstance]: Maximum retry limit reached for model ID " .. tostring(assetId) .. ". Stopping attempts.")
-            return nil
+    if success and result then
+        local model = result
+        model.Parent = parent or workspace
+
+        for _, obj in ipairs(model:GetDescendants()) do
+            if obj:IsA("Script") or obj:IsA("LocalScript") then
+                obj:Destroy()
+            end
         end
 
-        attempts = attempts + 1
-
-        print("🔄 Trying to load model with Asset ID: " .. assetId .. " (Attempt " .. attempts .. "/" .. maxLoadRetries .. ")")
-
-        local success, result = pcall(function()
-            return game:GetObjects("rbxassetid://" .. assetId)[1]
+        pcall(function()
+            model:SetAttribute("LoadedByExecutor", true)
         end)
 
-        if success and result then
-            model = result
-            model.Parent = parent or workspace
+        print("✅ [LoadCustomInstance]: Model " .. model.Name .. " successfully loaded into " .. model.Parent:GetFullName())
 
-            for _, obj in ipairs(model:GetDescendants()) do
-                if obj:IsA("Script") or obj:IsA("LocalScript") then
-                    obj:Destroy()
-                end
-            end
-
-            pcall(function()
-                model:SetAttribute("LoadedByExecutor", true)
-            end)
-
-            print("✅ [LoadCustomInstance]: Model " .. model.Name .. " successfully loaded into " .. model.Parent:GetFullName())
-
-            return model
-        end
-
-        if attempts >= maxLoadRetries then
-            warn("❌ [LoadCustomInstance]: Failed to load model ID " .. tostring(assetId) .. " after " .. maxLoadRetries .. " attempts. Giving up.")
-            return nil
-        end
-
-        print("❌ [LoadCustomInstance]: Failed to load model ID " .. tostring(assetId) .. ". Retrying... 🔄")
-        wait(0.5)
+        return model
     end
 
+    warn("❌ [LoadCustomInstance]: Failed to load model ID " .. tostring(assetId) .. ".")
     return nil
 end
 
 function Move(reverseDirection)
     local s = LoadCustomInstance("12254145022", workspace)
 
-    if not s then
-        warn("[Rebound] Model failed to load after maximum retries. This Rebound spawn has been stopped.")
-        return
-    end
-
-    s.Parent = workspace
-
     local val = 60
     local killed = false
-    local entity = s:FindFirstChild("Rebound")
+    local entity
 
-    if not entity then
-        warn("[Rebound] Entity not found in model. Aborting.")
-        s:Destroy()
-        return
+    if s then
+        s.Parent = workspace
+        entity = s:FindFirstChild("Rebound")
+
+        if entity then
+            print("[Rebound] Entity found: Hello World!")
+        else
+            s:Destroy()
+            s = nil
+        end
     end
-
-    print("[Rebound] Entity found: Hello World!")
 
     local latestRoom = game.ReplicatedStorage.GameData.LatestRoom.Value
     local targetRoom
@@ -158,7 +133,9 @@ function Move(reverseDirection)
 
     if not targetRoom then
         warn("[Rebound] Required spawn room could not be found.")
-        s:Destroy()
+        if s then
+            s:Destroy()
+        end
         return
     end
 
@@ -184,16 +161,20 @@ function Move(reverseDirection)
 
     if not spawnPart then
         warn("[Rebound] Required spawn part could not be found.")
-        s:Destroy()
+        if s then
+            s:Destroy()
+        end
         return
     end
 
-    entity.CFrame = spawnPart.CFrame
+    if entity then
+        entity.CFrame = spawnPart.CFrame
+    end
 
     print("[Rebound] Spawned at " .. spawnPart:GetFullName())
 
     local function canSeeTarget(target, size)
-        if killed then
+        if killed or not entity then
             return false
         end
 
@@ -347,7 +328,7 @@ function Move(reverseDirection)
                 if gruh:FindFirstChild(tostring(i)) then
                     local room = gruh[tostring(i)]
 
-                    if room:FindFirstChild("RoomExit") then
+                    if room:FindFirstChild("RoomExit") and entity then
                         local a = room.RoomExit
 
                         local tween = game.TweenService:Create(
@@ -367,7 +348,7 @@ function Move(reverseDirection)
             if gruh:FindFirstChild(tostring(i)) then
                 local room = gruh[tostring(i)]
 
-                if room:FindFirstChild("RoomEntrance") then
+                if room:FindFirstChild("RoomEntrance") and entity then
                     local a = room.RoomExit
 
                     local tween = game.TweenService:Create(
@@ -383,10 +364,14 @@ function Move(reverseDirection)
         end
     end
 
-    entity.Anchored = false
-    entity.CanCollide = false
+    if entity then
+        entity.Anchored = false
+        entity.CanCollide = false
+    end
 
-    game.Debris:AddItem(s, 5)
+    if s then
+        game.Debris:AddItem(s, 5)
+    end
 end
 
 function Rebound()
