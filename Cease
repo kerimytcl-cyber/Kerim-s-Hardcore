@@ -1,0 +1,400 @@
+local spawnerSource = game:HttpGet("https://raw.githubusercontent.com/RegularVynixu/DOORS-Entity-Spawner-V2/main/init.luau")
+
+local crucifixAnchor = "local function IsPlayerProtected(): boolean"
+local crucifixAnchorPosition = string.find(spawnerSource, crucifixAnchor, 1, true)
+
+if not crucifixAnchorPosition then
+    error("Could not find the CrucifixEntity export location in the spawner source")
+end
+
+spawnerSource =
+    string.sub(spawnerSource, 1, crucifixAnchorPosition - 1)
+    .. "Module.CrucifixEntity = CrucifixEntity\n\n"
+    .. string.sub(spawnerSource, crucifixAnchorPosition)
+
+local damageAnchor = "local function GetNodesFromRoom(room: Model, reversed: boolean): { BasePart }"
+local damageAnchorPosition = string.find(spawnerSource, damageAnchor, 1, true)
+
+if not damageAnchorPosition then
+    error("Could not find the DamagePlayer export location in the spawner source")
+end
+
+spawnerSource =
+    string.sub(spawnerSource, 1, damageAnchorPosition - 1)
+    .. "Module.DamagePlayer = DamagePlayer\n\n"
+    .. string.sub(spawnerSource, damageAnchorPosition)
+
+local Spawner = loadstring(spawnerSource)()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+local Humanoid = Character:WaitForChild("Humanoid")
+local RootPart = Character.PrimaryPart or Character:FindFirstChildWhichIsA("BasePart", true)
+
+local DAMAGE_AMOUNT = 125
+local DAMAGE_RANGE = 40
+local DAMAGE_COOLDOWN = 0.5
+local CRUCIFIX_IMMUNITY_TIME = 10
+
+local damageCooldown = false
+local crucifixImmunityUntil = 0
+local crucifixWasActive = false
+local crucifixTriggered = false
+
+local RepentSound
+local Warn
+local SpawnSound
+
+local function UpdateCharacter(char)
+    Character = char
+    Humanoid = char:WaitForChild("Humanoid")
+    RootPart = char.PrimaryPart or char:FindFirstChildWhichIsA("BasePart", true)
+end
+
+LocalPlayer.CharacterAdded:Connect(UpdateCharacter)
+
+local entity = Spawner:Create({
+    Entity = {
+        Name = "Cease",
+        Asset = "rbxassetid://12797515632",
+        HeightOffset = 0
+    },
+    Lights = {
+        Flicker = {
+            Enabled = false,
+            Duration = 1
+        },
+        Shatter = false,
+        Repair = false
+    },
+    Earthquake = {
+        Enabled = false
+    },
+    CameraShake = {
+        Enabled = true,
+        Range = 100,
+        Values = {1.5, 20, 0.1, 1}
+    },
+    Movement = {
+        Speed = 100,
+        Delay = 1,
+        Reversed = false
+    },
+    Rebounding = {
+        Enabled = false,
+        Type = "Ambush",
+        Min = 1,
+        Max = 1,
+        Delay = 2
+    },
+    Damage = {
+        Enabled = false,
+        IgnoreHiding = false,
+        Range = DAMAGE_RANGE,
+        Amount = DAMAGE_AMOUNT
+    },
+    Crucifixion = {
+        Type = "Guiding",
+        Enabled = false,
+        Range = DAMAGE_RANGE,
+        Resist = false,
+        Break = true
+    },
+    Death = {
+        Type = "Guiding",
+        Hints = {
+            "You died to Cease.",
+            "It's tactic is appearing after Rush.",
+            "Stay still and do NOT move.",
+            "You can do this. I believe in you!"
+        },
+        Cause = "Cease"
+    }
+})
+
+local function FindRepentSound()
+    if not entity.Model then
+        return nil
+    end
+
+    local sound = entity.Model:FindFirstChild("Repent", true)
+
+    if sound and sound:IsA("Sound") then
+        sound.Looped = false
+        sound:Stop()
+        return sound
+    end
+
+    return nil
+end
+
+local function SetParticleLifetime()
+    if not entity.Model then
+        return
+    end
+
+    for _, descendant in ipairs(entity.Model:GetDescendants()) do
+        if descendant:IsA("ParticleEmitter") then
+            if descendant.Name == "Black" or descendant.Name == "Bubble" then
+                descendant.Lifetime = NumberRange.new(5, 5)
+            end
+        end
+    end
+end
+
+local function IsHoldingCrucifix()
+    if not Character then
+        return false
+    end
+
+    local tool = Character:FindFirstChildOfClass("Tool")
+
+    return tool ~= nil and tool.Name == "Crucifix"
+end
+
+local function IsPlayerMoving()
+    return Humanoid ~= nil and Humanoid.MoveDirection.Magnitude > 0
+end
+
+local function IsDamageConditionMet()
+    if not Character or not Humanoid or not RootPart then
+        return false
+    end
+
+    if Humanoid.Health <= 0 then
+        return false
+    end
+
+    if not entity:IsAlive() or not entity.Model then
+        return false
+    end
+
+    if entity.Model:GetAttribute("Paused") or entity.Model:GetAttribute("BeingBanished") then
+        return false
+    end
+
+    if not IsPlayerMoving() then
+        return false
+    end
+
+    local entityPosition = entity.Model:GetPivot().Position
+    local playerPosition = RootPart.Position
+
+    if (playerPosition - entityPosition).Magnitude > DAMAGE_RANGE then
+        return false
+    end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {
+        Character,
+        entity.Model
+    }
+
+    local result = workspace:Raycast(
+        entityPosition,
+        playerPosition - entityPosition,
+        params
+    )
+
+    return result == nil
+end
+
+local function PlayRepent()
+    if not RepentSound or not RepentSound.Parent then
+        RepentSound = FindRepentSound()
+    end
+
+    if not RepentSound then
+        return
+    end
+
+    RepentSound.Looped = false
+    RepentSound:Stop()
+    RepentSound.TimePosition = 0
+    RepentSound:Play()
+end
+
+local function TriggerCrucifix()
+    if crucifixTriggered then
+        return false
+    end
+
+    if not entity:IsAlive() or not entity.Model then
+        return false
+    end
+
+    local tool = Character and Character:FindFirstChildOfClass("Tool")
+
+    if not tool or tool.Name ~= "Crucifix" then
+        return false
+    end
+
+    local model = entity.Model
+
+    if model:GetAttribute("Paused") or model:GetAttribute("BeingBanished") then
+        return false
+    end
+
+    crucifixTriggered = true
+
+    model:SetAttribute("Paused", true)
+
+    crucifixImmunityUntil = os.clock() + CRUCIFIX_IMMUNITY_TIME
+
+    PlayRepent()
+
+    tool:Destroy()
+
+    task.spawn(Spawner.CrucifixEntity, entity)
+
+    return true
+end
+
+local function CustomDamage()
+    local damageConditions = IsDamageConditionMet()
+    local holdingCrucifix = IsHoldingCrucifix()
+    local moving = IsPlayerMoving()
+
+    local crucifixActive = holdingCrucifix and moving
+
+    crucifixWasActive = crucifixActive
+
+    if crucifixActive and damageConditions and not crucifixTriggered then
+        TriggerCrucifix()
+    end
+
+    if crucifixTriggered then
+        return
+    end
+
+    if damageCooldown then
+        return
+    end
+
+    if not damageConditions then
+        return
+    end
+
+    if holdingCrucifix then
+        return
+    end
+
+    if os.clock() < crucifixImmunityUntil then
+        return
+    end
+
+    damageCooldown = true
+
+    Spawner.DamagePlayer(entity)
+
+    task.delay(DAMAGE_COOLDOWN, function()
+        damageCooldown = false
+    end)
+end
+
+RunService.Heartbeat:Connect(CustomDamage)
+
+entity:SetCallback("OnSpawned", function()
+    RepentSound = FindRepentSound()
+    SetParticleLifetime()
+    print("Entity has spawned")
+end)
+
+entity:SetCallback("OnStartMoving", function()
+    print("Entity has started moving")
+end)
+
+entity:SetCallback("OnEnterRoom", function(room: Model, firstTime: boolean)
+    if firstTime then
+        print("Entity has entered room: " .. room.Name .. " for the first time")
+    else
+        print("Entity has entered room: " .. room.Name .. " again")
+    end
+end)
+
+entity:SetCallback("OnLookAt", function(lineOfSight: boolean)
+    if lineOfSight then
+        print("Player is looking at entity")
+    else
+        print("Player view is obstructed by something")
+    end
+end)
+
+entity:SetCallback("OnRebounding", function(startOfRebound: boolean)
+    if startOfRebound then
+        print("Entity has started rebounding")
+    else
+        print("Entity has finished rebounding")
+    end
+end)
+
+entity:SetCallback("OnDespawning", function()
+    if Warn then
+        Warn:Destroy()
+        Warn = nil
+    end
+
+    if SpawnSound then
+        SpawnSound:Stop()
+        SpawnSound:Destroy()
+        SpawnSound = nil
+    end
+
+    print("Entity is despawning")
+end)
+
+entity:SetCallback("OnDespawned", function()
+    print("Entity has despawned")
+end)
+
+entity:SetCallback("OnDamagePlayer", function(newHealth: number)
+    if newHealth <= 0 then
+        print("Entity has killed the player")
+    else
+        print("Entity has damaged the player")
+    end
+end)
+
+local function PlayCeaseSpawnSound()
+    local soundUrl = "https://sourcemirrors.org/hosted/51209-cease_light_sound.mp3.mpeg1.mp3"
+    local fileName = "CeaseLightSound.mp3"
+
+    writefile(fileName, game:HttpGet(soundUrl))
+
+    local sound = Instance.new("Sound")
+    sound.SoundId = (getcustomasset or getsynasset)(fileName)
+    sound.Volume = 1
+    sound.Looped = false
+    sound.Parent = workspace
+
+    SpawnSound = sound
+
+    sound:Play()
+end
+
+Warn = Instance.new("ColorCorrectionEffect")
+Warn.Name = "CeaseWarning"
+Warn.TintColor = Color3.fromRGB(85, 85, 200)
+Warn.Saturation = -0.85
+Warn.Contrast = 0.2
+Warn.Parent = Lighting
+
+TweenService:Create(
+    Warn,
+    TweenInfo.new(20),
+    {
+        TintColor = Color3.fromRGB(255, 255, 255),
+        Saturation = 0,
+        Contrast = 0
+    }
+):Play()
+
+PlayCeaseSpawnSound()
+
+entity:Run()
