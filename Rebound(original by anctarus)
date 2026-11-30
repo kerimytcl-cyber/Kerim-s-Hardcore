@@ -279,7 +279,11 @@ function Move(reverseDirection)
                         task.spawn(function()
                             wait(0.3)
 
-                            Plr.Character:FindFirstChildWhichIsA("Humanoid"):TakeDamage(100)
+                            local humanoid = Plr.Character and Plr.Character:FindFirstChildWhichIsA("Humanoid")
+
+                            if humanoid and humanoid.Health > 0 then
+                                humanoid.Health = 0
+                            end
 
                             game.ReplicatedStorage.GameStats["Player_" .. Plr.Name].Total.DeathCause.Value = "Rebound"
 
@@ -404,10 +408,8 @@ function Rebound()
         maxRebounds = maxRebounds - 1
     end
 
-    wait(15.3)
+    wait(14.3)
     Warn:Destroy()
 end
 
 pcall(Rebound)
-
-warn("[Rebound] Fully Executed!")
