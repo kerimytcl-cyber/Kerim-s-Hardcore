@@ -1,0 +1,810 @@
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Player = Players.LocalPlayer
+local TargetAttribute = "MultimonsterTargetNodePosition"
+local CustomMovingAttribute = "MultimonsterCustomMoving"
+local SourceURL = "https://raw.githubusercontent.com/RegularVynixu/DOORS-Entity-Spawner/main/init.luau"
+local ModelURL = "https://raw.githubusercontent.com/kerimytcl-cyber/Kerim-s-Hardcore/main/A200.rbxm"
+
+local Source = game:HttpGet(SourceURL)
+
+local Signature = "local function EntityMoveTo(model: Model, cframe: CFrame, speed: number)"
+local SignatureStart, SignatureEnd = string.find(Source, Signature, 1, true)
+
+if not SignatureStart then
+    error("A-200: EntityMoveTo signature not found in downloaded source.")
+end
+
+local InsertText = '\n    model:SetAttribute("' .. TargetAttribute .. '", cframe.Position)'
+Source = Source:sub(1, SignatureEnd) .. InsertText .. Source:sub(SignatureEnd + 1)
+
+local PauseCondition = 'if not model:GetAttribute("Paused") then'
+local PauseConditionStart, PauseConditionEnd = string.find(Source, PauseCondition, 1, true)
+
+if not PauseConditionStart then
+    error("A-200: EntityMoveTo pause condition not found.")
+end
+
+local BeforePause = Source:sub(1, PauseConditionStart - 1)
+local AfterPause = Source:sub(PauseConditionEnd + 1)
+
+if string.find(AfterPause, PauseCondition, 1, true) then
+    error("A-200: pause condition appeared more than once after the first match.")
+end
+
+local PatchedPause = 'if not model:GetAttribute("Paused") and not model:GetAttribute("' .. CustomMovingAttribute .. '") then'
+Source = BeforePause .. PatchedPause .. AfterPause
+
+getgenv().VynixuEntitySpawnerV2 = nil
+
+local Spawner = loadstring(Source)()
+
+local Entity = Spawner:Create({
+    Entity = {
+        Name = "A-200",
+        Asset = ModelURL,
+        HeightOffset = 0
+    },
+
+    Movement = {
+        Speed = 154,
+        Delay = 1,
+        Reversed = false
+    },
+
+    Rebounding = {
+        Enabled = true,
+        Type = "Ambush",
+        Min = 2,
+        Max = 3,
+        Delay = 2
+    },
+
+    Damage = {
+        Enabled = false,
+        Range = 40,
+        Amount = 125,
+        IgnoreHiding = false
+    },
+
+    Lights = {
+        Flicker = {
+            Enabled = true,
+            Duration = 0
+        },
+        Shatter = true,
+        Repair = false
+    },
+
+    Earthquake = {
+        Enabled = true
+    },
+
+    CameraShake = {
+        Enabled = true,
+        Values = {4.5, 70, 0.5, 2},
+        Range = 200
+    },
+
+    Crucifixion = {
+        Type = "Guiding",
+        Enabled = true,
+        Range = 2,
+        Resist = false,
+        Break = true
+    },
+
+    Death = {
+        Type = "Guiding",
+        Hints = {
+            "Hm… I'm very sorry.",
+            "I'm not sure what happened to you.",
+            "You just… died.",
+            "I didn't see anything.",
+            "Let's try that again, shall we?"
+        },
+        Cause = "A-200"
+    }
+})
+
+if not Entity then
+    error("A-200: entity creation failed. Check the asset and model.")
+end
+
+local Model = Entity.Model
+local Active = false
+local LungeActive = false
+local LungeCooldown = false
+local LungeToken = 0
+local LastCheck = 0
+local LastSeenPosition
+local TouchDeathTriggered = false
+local MoveConnection
+local TouchConnections = {}
+
+local function getCharacter()
+    return Player.Character
+end
+
+local function getHumanoid()
+    local Character = getCharacter()
+    return Character and Character:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+    local Character = getCharacter()
+
+    if not Character then
+        return nil
+    end
+
+    return Character:FindFirstChild("HumanoidRootPart")
+        or Character.PrimaryPart
+end
+
+local function isAlive()
+    local Humanoid = getHumanoid()
+    return Humanoid ~= nil and Humanoid.Health > 0
+end
+
+local function isHiding()
+    local Character = getCharacter()
+    return Character ~= nil and Character:GetAttribute("Hiding") == true
+end
+
+local function isHoldingCrucifix()
+    local Character = getCharacter()
+
+    if not Character then
+        return false
+    end
+
+    for _, Item in ipairs(Character:GetChildren()) do
+        if Item:IsA("Tool")
+            and string.find(Item.Name:lower(), "crucifix", 1, true) then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function isBeingCrucified()
+    return Model ~= nil
+        and Model.Parent ~= nil
+        and Model:GetAttribute("BeingBanished") == true
+end
+
+local function canTouchKill()
+    return isAlive()
+        and not isHiding()
+        and not isHoldingCrucifix()
+        and not isBeingCrucified()
+        and not TouchDeathTriggered
+end
+
+local function getAllNodes()
+    local Nodes = {}
+    local Rooms = Workspace:FindFirstChild("CurrentRooms")
+
+    if not Rooms then
+        return Nodes
+    end
+
+    for _, Room in ipairs(Rooms:GetChildren()) do
+        local Folder = Room:FindFirstChild("PathfindNodes")
+
+        if Folder then
+            for _, Node in ipairs(Folder:GetChildren()) do
+                if Node:IsA("BasePart") then
+                    table.insert(Nodes, Node)
+                end
+            end
+        end
+
+        for _, Name in ipairs({"RoomEntrance", "RoomExit"}) do
+            local Node = Room:FindFirstChild(Name)
+
+            if Node and Node:IsA("BasePart") then
+                table.insert(Nodes, Node)
+            end
+        end
+    end
+
+    return Nodes
+end
+
+local function getNearestNode(Position)
+    local Nearest
+    local NearestDistance = math.huge
+
+    for _, Node in ipairs(getAllNodes()) do
+        local Distance = (Node.Position - Position).Magnitude
+
+        if Distance < NearestDistance then
+            NearestDistance = Distance
+            Nearest = Node
+        end
+    end
+
+    return Nearest
+end
+
+local function hasLineOfSight()
+    if not Model or not Model.Parent or not isAlive() or isHiding() then
+        return false
+    end
+
+    local Root = getRoot()
+
+    if not Root then
+        return false
+    end
+
+    local Origin = Model:GetPivot().Position
+    local Direction = Root.Position - Origin
+
+    if Direction.Magnitude <= 0.01 then
+        return true
+    end
+
+    local Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    Params.FilterDescendantsInstances = {Model}
+
+    local Result = Workspace:Raycast(Origin, Direction, Params)
+    local Character = getCharacter()
+
+    return Result == nil
+        or (
+            Character ~= nil
+            and Result.Instance:IsDescendantOf(Character)
+        )
+end
+
+local function movingTowardNearestNode()
+    if not Model or not Model.Parent or not isAlive() or isHiding() then
+        return false
+    end
+
+    local Root = getRoot()
+
+    if not Root then
+        return false
+    end
+
+    local TargetPosition = Model:GetAttribute(TargetAttribute)
+
+    if typeof(TargetPosition) ~= "Vector3" then
+        return false
+    end
+
+    local NearestNode = getNearestNode(Root.Position)
+
+    return NearestNode ~= nil
+        and (TargetPosition - NearestNode.Position).Magnitude <= 6
+end
+
+local function canContinueLunge(Token)
+    return Token == LungeToken
+        and Active
+        and Model ~= nil
+        and Model.Parent ~= nil
+        and isAlive()
+        and not isBeingCrucified()
+end
+
+local function moveTowardsPosition(TargetPosition, Speed, Token)
+    if not TargetPosition then
+        return false
+    end
+
+    while canContinueLunge(Token) do
+        local DeltaTime = RunService.Heartbeat:Wait()
+
+        if not canContinueLunge(Token) then
+            return false
+        end
+
+        local CurrentCFrame = Model:GetPivot()
+        local CurrentPosition = CurrentCFrame.Position
+        local Difference = TargetPosition - CurrentPosition
+        local Distance = Difference.Magnitude
+
+        if Distance <= 0.5 then
+            return true
+        end
+
+        local Step = math.min(Speed * DeltaTime, Distance)
+        local NewPosition = CurrentPosition + Difference.Unit * Step
+
+        Model:PivotTo(
+            CFrame.new(NewPosition) * CurrentCFrame.Rotation
+        )
+    end
+
+    return false
+end
+
+local function moveToNode(Node, Token)
+    if not Node or not Node.Parent then
+        return false
+    end
+
+    local StartCFrame = Model:GetPivot()
+    local TargetCFrame = CFrame.new(Node.Position) * StartCFrame.Rotation
+    local Elapsed = 0
+
+    while Elapsed < 0.5 do
+        if not canContinueLunge(Token) then
+            return false
+        end
+
+        Elapsed += RunService.Heartbeat:Wait()
+
+        local Alpha = math.min(Elapsed / 0.5, 1)
+        Model:PivotTo(StartCFrame:Lerp(TargetCFrame, Alpha))
+    end
+
+    if canContinueLunge(Token) then
+        Model:PivotTo(TargetCFrame)
+        return true
+    end
+
+    return false
+end
+
+local function stopLunge()
+    LungeToken += 1
+    LungeActive = false
+    LungeCooldown = false
+    LastSeenPosition = nil
+
+    if Model and Model.Parent then
+        Model:SetAttribute(CustomMovingAttribute, false)
+    end
+end
+
+local function startLunge()
+    if LungeActive or LungeCooldown or not isAlive() or isHiding() then
+        return
+    end
+
+    if not Model or not Model.Parent or isBeingCrucified() then
+        return
+    end
+
+    local Root = getRoot()
+
+    if not Root then
+        return
+    end
+
+    LungeActive = true
+    LungeCooldown = true
+    LungeToken += 1
+
+    local MyToken = LungeToken
+
+    LastSeenPosition = Root.Position
+    Model:SetAttribute(CustomMovingAttribute, true)
+
+    task.spawn(function()
+        local HidingTriggered = false
+
+        while canContinueLunge(MyToken) do
+            if isHiding() then
+                HidingTriggered = true
+                break
+            end
+
+            local CurrentRoot = getRoot()
+
+            if not CurrentRoot then
+                break
+            end
+
+            LastSeenPosition = CurrentRoot.Position
+
+            local DeltaTime = RunService.Heartbeat:Wait()
+
+            if not canContinueLunge(MyToken) then
+                break
+            end
+
+            if isHiding() then
+                HidingTriggered = true
+                break
+            end
+
+            CurrentRoot = getRoot()
+
+            if not CurrentRoot then
+                break
+            end
+
+            LastSeenPosition = CurrentRoot.Position
+
+            local CurrentCFrame = Model:GetPivot()
+            local Difference = CurrentRoot.Position - CurrentCFrame.Position
+            local Distance = Difference.Magnitude
+
+            if Distance > 0.5 then
+                local Step = math.min(50 * DeltaTime, Distance)
+                local NewPosition = CurrentCFrame.Position
+                    + Difference.Unit * Step
+
+                Model:PivotTo(
+                    CFrame.new(NewPosition) * CurrentCFrame.Rotation
+                )
+            end
+        end
+
+        if not canContinueLunge(MyToken) then
+            if MyToken == LungeToken then
+                if Model and Model.Parent then
+                    Model:SetAttribute(CustomMovingAttribute, false)
+                end
+
+                LungeActive = false
+                LungeCooldown = false
+            end
+
+            return
+        end
+
+        if HidingTriggered then
+            local LastPosition = LastSeenPosition
+
+            if LastPosition then
+                moveTowardsPosition(LastPosition, 100, MyToken)
+            end
+
+            if not canContinueLunge(MyToken) then
+                if MyToken == LungeToken then
+                    if Model and Model.Parent then
+                        Model:SetAttribute(CustomMovingAttribute, false)
+                    end
+
+                    LungeActive = false
+                    LungeCooldown = false
+                end
+
+                return
+            end
+
+            local NearestNode = getNearestNode(Model:GetPivot().Position)
+
+            if NearestNode then
+                moveToNode(NearestNode, MyToken)
+            end
+        end
+
+        if MyToken == LungeToken then
+            if Model and Model.Parent then
+                Model:SetAttribute(CustomMovingAttribute, false)
+            end
+
+            LungeActive = false
+
+            task.delay(1.2, function()
+                if MyToken == LungeToken and not LungeActive then
+                    LungeCooldown = false
+                end
+            end)
+        end
+    end)
+end
+
+local function showTouchDeathHints()
+    local PlayerGui = Player:FindFirstChildOfClass("PlayerGui")
+    local MainUI = PlayerGui and PlayerGui:FindFirstChild("MainUI")
+    local DeathUI = MainUI and MainUI:FindFirstChild("Death")
+
+    if not DeathUI then
+        return
+    end
+
+    task.spawn(function()
+        local Deadline = os.clock() + 8
+
+        while os.clock() < Deadline do
+            if DeathUI.Visible then
+                break
+            end
+
+            task.wait(0.05)
+        end
+
+        if not DeathUI.Visible then
+            return
+        end
+
+        local Remotes = ReplicatedStorage:FindFirstChild("RemotesFolder")
+        local DeathHint = Remotes and Remotes:FindFirstChild("DeathHint")
+
+        if DeathHint and firesignal then
+            pcall(function()
+                firesignal(
+                    DeathHint.OnClientEvent,
+                    Entity.Config.Death.Hints,
+                    "Blue"
+                )
+            end)
+        end
+
+        local GameStats = ReplicatedStorage:FindFirstChild("GameStats")
+        local PlayerStats = GameStats
+            and GameStats:FindFirstChild("Player_" .. Player.Name)
+        local Total = PlayerStats and PlayerStats:FindFirstChild("Total")
+        local DeathCause = Total and Total:FindFirstChild("DeathCause")
+
+        if DeathCause and DeathCause:IsA("StringValue") then
+            DeathCause.Value = Entity.Config.Death.Cause
+        end
+    end)
+end
+
+local function killPlayer()
+    if not canTouchKill() then
+        return
+    end
+
+    local Humanoid = getHumanoid()
+
+    if not Humanoid or isBeingCrucified() then
+        return
+    end
+
+    local KillSound = Model and Model:FindFirstChild("Kill", true)
+
+    if KillSound and KillSound:IsA("Sound") then
+        KillSound.Volume = KillSound.Volume * 2
+        KillSound:Play()
+    end
+
+    TouchDeathTriggered = true
+
+    local GameStats = ReplicatedStorage:FindFirstChild("GameStats")
+    local PlayerStats = GameStats
+        and GameStats:FindFirstChild("Player_" .. Player.Name)
+    local Total = PlayerStats and PlayerStats:FindFirstChild("Total")
+    local DeathCause = Total and Total:FindFirstChild("DeathCause")
+
+    if DeathCause and DeathCause:IsA("StringValue") then
+        DeathCause.Value = Entity.Config.Death.Cause
+    end
+
+    Humanoid.Health = 0
+    showTouchDeathHints()
+end
+
+local function checkTouch()
+    if not canTouchKill() or not Model or not Model.Parent then
+        return
+    end
+
+    local Character = getCharacter()
+
+    if not Character then
+        return
+    end
+
+    local BoxCFrame, BoxSize = Model:GetBoundingBox()
+    local Params = OverlapParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Include
+    Params.FilterDescendantsInstances = {Character}
+
+    for _, Part in ipairs(
+        Workspace:GetPartBoundsInBox(BoxCFrame, BoxSize, Params)
+    ) do
+        if Part:IsDescendantOf(Character) then
+            killPlayer()
+            return
+        end
+    end
+end
+
+local function checkLunge()
+    if not isAlive() or isBeingCrucified() then
+        if LungeActive then
+            stopLunge()
+        end
+
+        return
+    end
+
+    if isHiding() or LungeActive then
+        return
+    end
+
+    if hasLineOfSight() or movingTowardNearestNode() then
+        startLunge()
+    end
+end
+
+local function disconnectTouches()
+    for _, Connection in ipairs(TouchConnections) do
+        Connection:Disconnect()
+    end
+
+    table.clear(TouchConnections)
+end
+
+local function connectTouchPart(Part)
+    if not Part:IsA("BasePart") then
+        return
+    end
+
+    table.insert(
+        TouchConnections,
+        Part.Touched:Connect(function(Hit)
+            if not canTouchKill() then
+                return
+            end
+
+            local Character = getCharacter()
+
+            if Character and Hit:IsDescendantOf(Character) then
+                killPlayer()
+            end
+        end)
+    )
+end
+
+local function addMonsterLight()
+    if not Model or not Model.Parent then
+        return
+    end
+
+    local MonsterPart = Model:FindFirstChild("monster2", true)
+
+    if not MonsterPart or not MonsterPart:IsA("BasePart") then
+        warn("A-200: part named monster2 was not found or is not a BasePart.")
+        return
+    end
+
+    local Light = MonsterPart:FindFirstChild("A200BlueLight")
+
+    if not Light or not Light:IsA("PointLight") then
+        if Light then
+            Light:Destroy()
+        end
+
+        Light = Instance.new("PointLight")
+        Light.Name = "A200BlueLight"
+        Light.Parent = MonsterPart
+    end
+
+    Light.Color = Color3.fromRGB(0, 0, 100)
+    Light.Range = 50
+    Light.Brightness = 2
+    Light.Enabled = true
+end
+
+local function cleanup()
+    Active = false
+
+    if MoveConnection then
+        MoveConnection:Disconnect()
+        MoveConnection = nil
+    end
+
+    disconnectTouches()
+    stopLunge()
+end
+
+Entity:SetCallback("OnSpawned", function()
+    Model = Entity.Model
+    TouchDeathTriggered = false
+    LastSeenPosition = nil
+    LungeActive = false
+    LungeCooldown = false
+    LungeToken += 1
+
+    if not Model or not Model:IsA("Model") then
+        warn("A-200: spawned model is unavailable.")
+        return
+    end
+
+    Model:SetAttribute(CustomMovingAttribute, false)
+
+    addMonsterLight()
+
+    for _, Sound in ipairs(Model:GetDescendants()) do
+        if Sound:IsA("Sound")
+            and Sound.Name ~= "Ambience_A-200_End"
+            and Sound.Name ~= "Kill" then
+            Sound:Play()
+        end
+    end
+
+    Active = true
+    LastCheck = 0
+
+    for _, Instance in ipairs(Model:GetDescendants()) do
+        connectTouchPart(Instance)
+    end
+
+    table.insert(
+        TouchConnections,
+        Model.DescendantAdded:Connect(function(Instance)
+            connectTouchPart(Instance)
+
+            if Instance.Name == "monster2" and Instance:IsA("BasePart") then
+                addMonsterLight()
+            end
+        end)
+    )
+
+    MoveConnection = RunService.Heartbeat:Connect(function()
+        if not Active or not Model or not Model.Parent then
+            return
+        end
+
+        local Now = os.clock()
+
+        if Now - LastCheck < 0.1 then
+            return
+        end
+
+        LastCheck = Now
+
+        checkLunge()
+        checkTouch()
+    end)
+end)
+
+Entity:SetCallback("OnStartMoving", function()
+end)
+
+Entity:SetCallback("OnReachedNode", function()
+end)
+
+Entity:SetCallback("OnEnterRoom", function()
+end)
+
+Entity:SetCallback("OnLookAt", function()
+end)
+
+Entity:SetCallback("OnRebounding", function()
+end)
+
+Entity:SetCallback("OnDamagePlayer", function()
+end)
+
+Entity:SetCallback("OnDespawning", function()
+    cleanup()
+end)
+
+Entity:SetCallback("OnDespawned", function()
+    cleanup()
+
+    task.spawn(function()
+        local Success, AchievementGiver = pcall(function()
+            return loadstring(game:HttpGet(
+                "https://raw.githubusercontent.com/RegularVynixu/Utilities/main/Doors/Custom%20Achievements/Source.lua"
+            ))()
+        end)
+
+        if not Success or type(AchievementGiver) ~= "function" then
+            warn("A-200: failed to load the custom achievement giver.")
+            return
+        end
+
+        pcall(function()
+            AchievementGiver({
+                Title = "Blink And It's There.",
+                Desc = "Outran the sound, outlast the smile.",
+                Reason = "Encounter A-200.",
+                Image = "rbxassetid://78702294637555"
+            })
+        end)
+    end)
+end)
+
+Entity:Run()
