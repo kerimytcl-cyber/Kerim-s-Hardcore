@@ -968,7 +968,7 @@ Entity:SetCallback("OnDespawned", function()
                 Title = "A Nostalgic Fright...",
                 Desc = "Might come back.",
                 Reason = "Encounter Multimonster.",
-                Image = "rbxassetid://138951931923988"
+                Image = "rbxassetid://134712324843937"
             })
         end)
     end)
