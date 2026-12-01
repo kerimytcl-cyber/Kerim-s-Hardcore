@@ -52,12 +52,6 @@ function LoadCustomInstance(assetId, parent)
         local model = result
         model.Parent = parent or workspace
 
-        for _, obj in ipairs(model:GetDescendants()) do
-            if obj:IsA("Script") or obj:IsA("LocalScript") then
-                obj:Destroy()
-            end
-        end
-
         pcall(function()
             model:SetAttribute("LoadedByExecutor", true)
         end)
