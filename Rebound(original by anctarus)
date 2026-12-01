@@ -71,12 +71,13 @@ function LoadCustomInstance(assetId, parent)
     return nil
 end
 
-function Move(reverseDirection)
+function Move(reverseDirection, isFirstSpawn)
     local s = LoadCustomInstance("12254145022", workspace)
 
-    local val = 60
-    local killed = false
+    local val = 30
     local entity
+    local damageActive = false
+    local jumpscareStarted = false
 
     if s then
         s.Parent = workspace
@@ -84,6 +85,18 @@ function Move(reverseDirection)
 
         if entity then
             print("[Rebound] Entity found: Hello World!")
+
+            local reboundMoveSound = Instance.new("Sound")
+            reboundMoveSound.Name = "ReboundMoveSound"
+            reboundMoveSound.SoundId = GitAud(
+                "https://sourcemirrors.org/hosted/92554-rebound_moving_close.ogg.mp3",
+                "rebound_moving_close"
+            )
+            reboundMoveSound.Parent = entity
+            reboundMoveSound.Volume = 1
+            reboundMoveSound.PlaybackSpeed = 1
+            reboundMoveSound.Looped = true
+            reboundMoveSound.RollOffMaxDistance = 1000
         else
             s:Destroy()
             s = nil
@@ -133,10 +146,12 @@ function Move(reverseDirection)
 
     if not targetRoom then
         warn("[Rebound] Required spawn room could not be found.")
+
         if s then
             s:Destroy()
         end
-        return
+
+        return false
     end
 
     local spawnPart
@@ -161,10 +176,12 @@ function Move(reverseDirection)
 
     if not spawnPart then
         warn("[Rebound] Required spawn part could not be found.")
+
         if s then
             s:Destroy()
         end
-        return
+
+        return false
     end
 
     if entity then
@@ -173,8 +190,23 @@ function Move(reverseDirection)
 
     print("[Rebound] Spawned at " .. spawnPart:GetFullName())
 
+    if isFirstSpawn then
+        local Warn = Instance.new("ColorCorrectionEffect", game.Lighting)
+
+        Warn.Name = "ReboundWarn"
+        Warn.TintColor = Color3.fromRGB(65, 138, 255)
+        Warn.Saturation = -0.7
+        Warn.Contrast = 0.2
+
+        game.TweenService:Create(Warn, TweenInfo.new(15), {
+            TintColor = Color3.fromRGB(255, 255, 255),
+            Saturation = 0,
+            Contrast = 0
+        }):Play()
+    end
+
     local function canSeeTarget(target, size)
-        if killed or not entity then
+        if not entity then
             return false
         end
 
@@ -184,7 +216,6 @@ function Move(reverseDirection)
         local hit = workspace:FindPartOnRay(ray, entity)
 
         if hit and hit:IsDescendantOf(target) then
-            killed = true
             return true
         end
 
@@ -213,95 +244,134 @@ function Move(reverseDirection)
             wait(0.5)
 
             local v = game.Players.LocalPlayer
+            local character = v.Character
+            local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+            local root = character and character:FindFirstChild("HumanoidRootPart")
 
-            if v.Character and not v.Character:GetAttribute("Hiding") then
-                if canSeeTarget(v.Character, 50) then
-                    local ReboundJs = Instance.new("ScreenGui")
-                    local Static = Instance.new("ImageLabel")
-                    local Rebound = Instance.new("ImageLabel")
-                    local JSSIZE = Instance.new("ImageLabel")
+            if humanoid and humanoid.Health > 0 and root then
+                if not character:GetAttribute("Hiding") and canSeeTarget(character, 50) then
+                    damageActive = true
 
-                    ReboundJs.Name = "ReboundJs"
-                    ReboundJs.Parent = game.Players.LocalPlayer:WaitForChild("PlayerGui")
+                    while damageActive and entity ~= nil and entity.Parent ~= nil do
+                        character = v.Character
+                        humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+                        root = character and character:FindFirstChild("HumanoidRootPart")
 
-                    Static.Name = "Static"
-                    Static.Parent = ReboundJs
-                    Static.BackgroundTransparency = 1
-                    Static.Size = UDim2.new(11, 0, 111, 0)
-                    Static.Image = "rbxassetid://236543215"
-                    Static.ImageTransparency = 1
-
-                    Rebound.Name = "Rebound"
-                    Rebound.Parent = ReboundJs
-                    Rebound.BackgroundTransparency = 1
-                    Rebound.Position = UDim2.new(0.4866, 0, 0.4793, 0)
-                    Rebound.Size = UDim2.new(0.0267, 0, 0.0387, 0)
-                    Rebound.Image = "rbxassetid://12743630371"
-                    Rebound.ScaleType = Enum.ScaleType.Fit
-
-                    JSSIZE.Name = "JSSIZE"
-                    JSSIZE.Parent = ReboundJs
-                    JSSIZE.BackgroundTransparency = 1
-                    JSSIZE.Position = UDim2.new(-0.586, 0, -1.251, 0)
-                    JSSIZE.Size = UDim2.new(2.128, 0, 3.081, 0)
-                    JSSIZE.Visible = false
-                    JSSIZE.Image = "rbxassetid://12743630371"
-                    JSSIZE.ScaleType = Enum.ScaleType.Fit
-
-                    coroutine.wrap(function()
-                        local script = Static
-
-                        while true do
-                            script.Image = "rbxassetid://236543215"
-                            task.wait(0.002)
-                            script.Rotation = 0
-                            task.wait(0.002)
-                            script.Rotation = 180
-                            task.wait(0.002)
-                            script.Image = "rbxassetid://236777652"
-                            task.wait(0.002)
-                            script.Rotation = 0
-                            task.wait(0.002)
-                            script.Rotation = 180
-                            task.wait(0.002)
+                        if not humanoid or humanoid.Health <= 0 then
+                            damageActive = false
+                            break
                         end
-                    end)()
 
-                    coroutine.wrap(function()
-                        local Plr = game.Players.LocalPlayer
-                        local gui = ReboundJs
-                        local static = gui.Static
-                        local jspos = gui.JSSIZE
+                        if character:GetAttribute("Hiding") then
+                            damageActive = false
+                            break
+                        end
 
-                        game.TweenService:Create(static, TweenInfo.new(0.5), {ImageTransparency = 0.8}):Play()
-                        game.TweenService:Create(gui.Rebound, TweenInfo.new(0.5), {Size = jspos.Size, Position = jspos.Position}):Play()
+                        if not root or not canSeeTarget(character, 50) then
+                            damageActive = false
+                            break
+                        end
 
-                        task.spawn(function()
-                            wait(0.3)
+                        humanoid.Health = math.max(0, humanoid.Health - 19)
 
-                            local humanoid = Plr.Character and Plr.Character:FindFirstChildWhichIsA("Humanoid")
+                        if humanoid.Health <= 1 then
+                            damageActive = false
 
-                            if humanoid and humanoid.Health > 0 then
-                                humanoid.Health = 0
+                            if not jumpscareStarted then
+                                jumpscareStarted = true
+
+                                local ReboundJs = Instance.new("ScreenGui")
+                                local Static = Instance.new("ImageLabel")
+                                local Rebound = Instance.new("ImageLabel")
+                                local JSSIZE = Instance.new("ImageLabel")
+
+                                ReboundJs.Name = "ReboundJs"
+                                ReboundJs.Parent = game.Players.LocalPlayer:WaitForChild("PlayerGui")
+
+                                Static.Name = "Static"
+                                Static.Parent = ReboundJs
+                                Static.BackgroundTransparency = 1
+                                Static.Size = UDim2.new(11, 0, 111, 0)
+                                Static.Image = "rbxassetid://236543215"
+                                Static.ImageTransparency = 0.25
+
+                                Rebound.Name = "Rebound"
+                                Rebound.Parent = ReboundJs
+                                Rebound.BackgroundTransparency = 1
+                                Rebound.Position = UDim2.new(0.4866, 0, 0.4793, 0)
+                                Rebound.Size = UDim2.new(0.0267, 0, 0.0387, 0)
+                                Rebound.Image = "rbxassetid://12743630371"
+                                Rebound.ScaleType = Enum.ScaleType.Fit
+
+                                JSSIZE.Name = "JSSIZE"
+                                JSSIZE.Parent = ReboundJs
+                                JSSIZE.BackgroundTransparency = 1
+                                JSSIZE.Position = UDim2.new(-0.586, 0, -1.251, 0)
+                                JSSIZE.Size = UDim2.new(2.128, 0, 3.081, 0)
+                                JSSIZE.Visible = false
+                                JSSIZE.Image = "rbxassetid://12743630371"
+                                JSSIZE.ScaleType = Enum.ScaleType.Fit
+
+                                coroutine.wrap(function()
+                                    local script = Static
+
+                                    while true do
+                                        script.Image = "rbxassetid://236543215"
+                                        task.wait(0.002)
+                                        script.Rotation = 0
+                                        task.wait(0.002)
+                                        script.Rotation = 180
+                                        task.wait(0.002)
+                                        script.Image = "rbxassetid://236777652"
+                                        task.wait(0.002)
+                                        script.Rotation = 0
+                                        task.wait(0.002)
+                                        script.Rotation = 180
+                                        task.wait(0.002)
+                                    end
+                                end)()
+
+                                coroutine.wrap(function()
+                                    local Plr = game.Players.LocalPlayer
+                                    local gui = ReboundJs
+                                    local static = gui.Static
+                                    local jspos = gui.JSSIZE
+
+                                    game.TweenService:Create(gui.Rebound, TweenInfo.new(0.5), {
+                                        Size = jspos.Size,
+                                        Position = jspos.Position
+                                    }):Play()
+
+                                    task.spawn(function()
+                                        game.ReplicatedStorage.GameStats["Player_" .. Plr.Name].Total.DeathCause.Value = "Rebound"
+
+                                        game.ReplicatedStorage.Bricks.DeathHint.OnClientEvent:Fire({
+                                            "You died to who you call Rebound...",
+                                            "He makes his presence known and keeps coming back...",
+                                            "Hide when this happens!"
+                                        })
+                                    end)
+
+                                    wait(0.5)
+
+                                    game.TweenService:Create(static, TweenInfo.new(1), {
+                                        ImageTransparency = 1
+                                    }):Play()
+
+                                    game.TweenService:Create(gui.Rebound, TweenInfo.new(0.3), {
+                                        ImageTransparency = 1
+                                    }):Play()
+
+                                    wait(1)
+                                    gui:Destroy()
+                                end)()
                             end
 
-                            game.ReplicatedStorage.GameStats["Player_" .. Plr.Name].Total.DeathCause.Value = "Rebound"
+                            break
+                        end
 
-                            game.ReplicatedStorage.Bricks.DeathHint.OnClientEvent:Fire({
-                                "You died to who you call Rebound...",
-                                "He makes his presence known and keeps coming back...",
-                                "Hide when this happens!"
-                            })
-                        end)
-
-                        wait(0.5)
-
-                        game.TweenService:Create(static, TweenInfo.new(1), {ImageTransparency = 1}):Play()
-                        game.TweenService:Create(gui.Rebound, TweenInfo.new(0.3), {ImageTransparency = 1}):Play()
-
-                        wait(1)
-                        gui:Destroy()
-                    end)()
+                        task.wait(0.1)
+                    end
                 end
             end
 
@@ -315,6 +385,14 @@ function Move(reverseDirection)
     end)
 
     local gruh = workspace.CurrentRooms
+
+    local reboundMoveSound = entity and entity:FindFirstChild("ReboundMoveSound")
+    local firstMovementFinished = false
+
+    if reboundMoveSound then
+        reboundMoveSound.TimePosition = 0
+        reboundMoveSound:Play()
+    end
 
     if reverseDirection then
         local oldestRoomNumber = nil
@@ -343,6 +421,18 @@ function Move(reverseDirection)
 
                         tween:Play()
                         tween.Completed:Wait()
+
+                        if not firstMovementFinished then
+                            firstMovementFinished = true
+
+                            task.delay(1, function()
+                                local Warn = game.Lighting:FindFirstChild("ReboundWarn")
+
+                                if Warn then
+                                    Warn:Destroy()
+                                end
+                            end)
+                        end
                     end
                 end
             end
@@ -363,9 +453,25 @@ function Move(reverseDirection)
 
                     tween:Play()
                     tween.Completed:Wait()
+
+                    if not firstMovementFinished then
+                        firstMovementFinished = true
+
+                        task.delay(1, function()
+                            local Warn = game.Lighting:FindFirstChild("ReboundWarn")
+
+                            if Warn then
+                                Warn:Destroy()
+                            end
+                        end)
+                    end
                 end
             end
         end
+    end
+
+    if reboundMoveSound then
+        reboundMoveSound:Stop()
     end
 
     if entity then
@@ -376,40 +482,27 @@ function Move(reverseDirection)
     if s then
         game.Debris:AddItem(s, 5)
     end
+
+    return true
 end
 
 function Rebound()
-    local Warn = Instance.new("ColorCorrectionEffect", game.Lighting)
-
-    Warn.TintColor = Color3.fromRGB(65, 138, 255)
-    Warn.Saturation = -0.7
-    Warn.Contrast = 0.2
-
-    game.TweenService:Create(Warn, TweenInfo.new(15), {
-        TintColor = Color3.fromRGB(255, 255, 255),
-        Saturation = 0,
-        Contrast = 0
-    }):Destroy()
-
     camShake:Start()
     camShake:ShakeOnce(10, 3, 0.1, 6, 2, 0.5)
 
     pcall(function()
-        Move(false)
+        Move(false, true)
     end)
 
     while maxRebounds > 0 do
         game.ReplicatedStorage.GameData.LatestRoom.Changed:Wait()
 
         pcall(function()
-            Move(maxRebounds % 2 == 1)
+            Move(maxRebounds % 2 == 1, false)
         end)
 
         maxRebounds = maxRebounds - 1
     end
-
-    wait(14.3)
-    Warn:Destroy()
 end
 
 pcall(Rebound)
