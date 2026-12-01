@@ -170,7 +170,7 @@ local function IsDamageConditionMet()
         return false
     end
 
-    if not entity:IsAlive() or not entity.Model then
+    if not entity.Model then
         return false
     end
 
@@ -225,7 +225,7 @@ local function TriggerCrucifix()
         return false
     end
 
-    if not entity:IsAlive() or not entity.Model then
+    if not entity.Model then
         return false
     end
 
