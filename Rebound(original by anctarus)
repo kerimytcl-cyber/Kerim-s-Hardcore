@@ -1,18 +1,16 @@
-function GitAud(soundgit,filename)
+local function GitAud(soundgit, filename)
 
-    SoundName=tostring(SoundName)
-
-    local url=soundgit
+    local url = soundgit
 
     local FileName = filename
 
-    writefile(FileName..".mp3", game:HttpGet(url))
+    writefile(FileName .. ".mp3", game:HttpGet(url))
 
-    return (getcustomasset or getsynasset)(FileName..".mp3")
+    return (getcustomasset or getsynasset)(FileName .. ".mp3")
 
 end
 
-function CustomGitSound(soundlink, vol, filename)
+local function CustomGitSound(soundlink, vol, filename)
 
     local sound = Instance.new("Sound")
 
@@ -43,7 +41,7 @@ local camShake = cameraShaker.new(Enum.RenderPriority.Camera.Value, function(cf)
     camera.CFrame = camera.CFrame * cf
 end)
 
-function LoadCustomInstance(assetId, parent)
+local function LoadCustomInstance(assetId, parent)
     local success, result = pcall(function()
         return game:GetObjects("rbxassetid://" .. assetId)[1]
     end)
@@ -65,7 +63,7 @@ function LoadCustomInstance(assetId, parent)
     return nil
 end
 
-function Move(reverseDirection, isFirstSpawn)
+local function Move(reverseDirection, isFirstSpawn)
     local s = LoadCustomInstance("12254145022", workspace)
 
     local val = 30
@@ -268,7 +266,7 @@ function Move(reverseDirection, isFirstSpawn)
 
                         humanoid.Health = math.max(0, humanoid.Health - 19)
 
-                        if humanoid.Health <= 1 then
+                        if humanoid.Health <= 20 then
                             damageActive = false
 
                             if not jumpscareStarted then
@@ -480,7 +478,7 @@ function Move(reverseDirection, isFirstSpawn)
     return true
 end
 
-function Rebound()
+local function Rebound()
     camShake:Start()
     camShake:ShakeOnce(10, 3, 0.1, 6, 2, 0.5)
 
