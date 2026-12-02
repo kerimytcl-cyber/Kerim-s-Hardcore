@@ -1,0 +1,67 @@
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+
+local mainUI = player.PlayerGui:WaitForChild("MainUI")
+local mainGameModule = mainUI.Initiator.Main_Game
+local mainGame = require(mainGameModule)
+
+local jumpscare = mainUI.Jumpscare.Jumpscare_A90
+local face = jumpscare.FaceAngry
+
+jumpscare.Face.Image = "rbxassetid://12635832722"
+face.Image = "rbxassetid://12635955412"
+
+local originalFaceAngrySize = face.Size
+
+local damaged = false
+local damageWindowOpen = true
+
+face:GetPropertyChangedSignal("Visible"):Connect(function()
+    if damageWindowOpen and face.Visible and not damaged then
+        damaged = true
+
+        task.wait(0.5)
+
+        if not damageWindowOpen then
+            return
+        end
+
+        local character = player.Character
+        if not character then
+            return
+        end
+
+        local crucifix = character:FindFirstChild("Crucifix")
+
+        if crucifix and crucifix:IsA("Tool") then
+            return
+        end
+
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+
+        if humanoid then
+            humanoid:TakeDamage(60)
+task.wait(0.25)
+
+            face.Size = UDim2.new(
+                originalFaceAngrySize.X.Scale * 4,
+                originalFaceAngrySize.X.Offset * 4,
+                originalFaceAngrySize.Y.Scale * 4,
+                originalFaceAngrySize.Y.Offset * 4
+            )
+
+            task.wait(1)
+
+            face.Size = originalFaceAngrySize
+        end
+    end
+end)
+
+local A90 = require(mainGameModule.RemoteListener.Modules.A90)
+
+task.spawn(function()
+    A90(mainGame)
+end)
+
+task.wait(2)
+damageWindowOpen = false
