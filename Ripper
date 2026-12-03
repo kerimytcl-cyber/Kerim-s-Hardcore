@@ -1,4 +1,3 @@
-
 local SpawnerURL = "https://raw.githubusercontent.com/RegularVynixu/Utilities/main/Doors/Entity%20Spawner/V2/Source.lua"
 local AchievementURL = "https://raw.githubusercontent.com/RegularVynixu/Utilities/main/Doors/Custom%20Achievements/Source.lua"
 
@@ -27,10 +26,20 @@ local damageEffectsStarted = false
 local damageSequenceResolved = false
 local billboardMonitorStarted = false
 local soundControllerPart
+local damageCooldownActive = false
 
-local CUSTOM_DAMAGE_RANGE = 60
+local savedWalkSpeed
+local savedJumpPower
+local savedJumpHeight
+local savedAutoRotate
+local savedSeatedEnabled
+local savedPhysicsEnabled
+local playerMovementFrozen = false
+
+local CUSTOM_DAMAGE_RANGE = 40
 local CUSTOM_DAMAGE_AMOUNT = 125
 local CUSTOM_DAMAGE_DELAY = 3
+local DAMAGE_COOLDOWN = 3
 
 local DEATH_HINTS = {
     "You died who you call Ripper...",
@@ -141,6 +150,22 @@ local function destroySoundControllerAttachment()
     end
 end
 
+local function moveAllAttachmentsUp(model)
+    if not model or not model.Parent then
+        return
+    end
+
+    for _, object in ipairs(model:GetDescendants()) do
+        if object:IsA("Attachment") then
+            pcall(function()
+                object.Position = object.Position + Vector3.new(0, 1.5, 0)
+            end)
+        end
+    end
+
+    print("[RIPPER] Moved all attachments up by 1.5 studs.")
+end
+
 local function playGitSound(url, filename, volume)
     task.spawn(function()
         local ok, err = pcall(function()
@@ -213,9 +238,9 @@ local function addRipperTimerBillboard()
     billboard.AlwaysOnTop = not isRipperBeingCrucified()
     billboard.LightInfluence = 0
     billboard.MaxDistance = 100
-    billboard.Size = UDim2.fromOffset(200, 150)
+    billboard.Size = UDim2.fromScale(16, 12)
     billboard.SizeOffset = Vector2.zero
-    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.StudsOffset = Vector3.new(0, 2, 0)
     billboard.StudsOffsetWorldSpace = Vector3.zero
     billboard.ExtentsOffset = Vector3.zero
     billboard.ExtentsOffsetWorldSpace = Vector3.zero
@@ -386,7 +411,7 @@ entity = spawner.Create({
 
     Damage = {
         Enabled = true,
-        Range = 60,
+        Range = 50,
         Amount = 0,
         IgnoreHiding = false
     },
@@ -394,7 +419,7 @@ entity = spawner.Create({
     Crucifixion = {
         Type = "Guiding",
         Enabled = true,
-        Range = 60,
+        Range = 50,
         Resist = false,
         Break = true
     },
@@ -434,12 +459,6 @@ local function stopRipper()
             end
         end
     end
-
-    local sound = workspace:FindFirstChild("rippermoving")
-
-    if sound then
-        sound:Stop()
-    end
 end
 
 local function moveRipperFiveStudsBack(roomExit)
@@ -467,22 +486,82 @@ end
 local function freezePlayer()
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    local root = character and character:FindFirstChild("HumanoidRootPart")
 
-    if humanoid then
-        humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
-        humanoid:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
-        humanoid.WalkSpeed = 0
-        humanoid.JumpPower = 0
-        humanoid.JumpHeight = 0
-        humanoid.AutoRotate = false
+    if not humanoid then
+        return
     end
+
+    if not playerMovementFrozen then
+        savedWalkSpeed = humanoid.WalkSpeed
+        savedJumpPower = humanoid.JumpPower
+        savedJumpHeight = humanoid.JumpHeight
+        savedAutoRotate = humanoid.AutoRotate
+        savedSeatedEnabled = humanoid:GetStateEnabled(Enum.HumanoidStateType.Seated)
+        savedPhysicsEnabled = humanoid:GetStateEnabled(Enum.HumanoidStateType.Physics)
+        playerMovementFrozen = true
+    end
+
+    humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+    humanoid:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
+    humanoid.WalkSpeed = 0
+    humanoid.JumpPower = 0
+    humanoid.JumpHeight = 0
+    humanoid.AutoRotate = false
+
+    local root = character:FindFirstChild("HumanoidRootPart")
 
     if root then
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
         root.Anchored = true
     end
+end
+
+local function restorePlayerMovement()
+    if not playerMovementFrozen then
+        return
+    end
+
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+    if humanoid then
+        if savedWalkSpeed ~= nil then
+            humanoid.WalkSpeed = savedWalkSpeed
+        end
+
+        if savedJumpPower ~= nil then
+            humanoid.JumpPower = savedJumpPower
+        end
+
+        if savedJumpHeight ~= nil then
+            humanoid.JumpHeight = savedJumpHeight
+        end
+
+        if savedAutoRotate ~= nil then
+            humanoid.AutoRotate = savedAutoRotate
+        end
+
+        if savedSeatedEnabled ~= nil then
+            humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, savedSeatedEnabled)
+        end
+
+        if savedPhysicsEnabled ~= nil then
+            humanoid:SetStateEnabled(Enum.HumanoidStateType.Physics, savedPhysicsEnabled)
+        end
+    end
+
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+
+    if root then
+        root.Anchored = false
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end
+
+    playerMovementFrozen = false
+
+    print("[RIPPER] Player movement restored.")
 end
 
 local function forceCameraToRipper(duration)
@@ -583,11 +662,13 @@ end
 local function applyVynixuStyleDamage()
     if customDamageTriggered then
         damageSequenceResolved = true
+        restorePlayerMovement()
         return
     end
 
     if shouldCancelDamageForCrucifix() then
         damageSequenceResolved = true
+        restorePlayerMovement()
         print("[RIPPER] Damage sequence cancelled by Crucifix protection.")
         return
     end
@@ -599,6 +680,7 @@ local function applyVynixuStyleDamage()
 
     if not humanoid or humanoid.Health <= 0 then
         damageSequenceResolved = true
+        restorePlayerMovement()
         warn("[RIPPER] Damage skipped: player is already dead.")
         return
     end
@@ -619,6 +701,8 @@ local function applyVynixuStyleDamage()
         showDeathHints()
     end
 
+    restorePlayerMovement()
+
     local model = entity.Model
 
     if model and model.Parent then
@@ -632,8 +716,53 @@ local function applyVynixuStyleDamage()
     end
 end
 
+local function applyImmediateDamage()
+    if damageCooldownActive then
+        return
+    end
+
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+    if not humanoid or humanoid.Health <= 0 then
+        return
+    end
+
+    if shouldCancelDamageForCrucifix() then
+        return
+    end
+
+    if humanoid.Health <= CUSTOM_DAMAGE_AMOUNT then
+        return
+    end
+
+    damageCooldownActive = true
+
+    local newHealth = math.max(0, humanoid.Health - CUSTOM_DAMAGE_AMOUNT)
+    humanoid.Health = newHealth
+
+    print("[RIPPER] Immediate damage applied:", CUSTOM_DAMAGE_AMOUNT)
+    print("[RIPPER] New health:", newHealth)
+
+    if newHealth <= 0 then
+        setDeathCause()
+        showDeathHints()
+    end
+
+    task.delay(DAMAGE_COOLDOWN, function()
+        damageCooldownActive = false
+    end)
+end
+
 entity:SetCallback("OnSpawned", function()
     print("[RIPPER] Spawned")
+
+    local model = entity.Model
+
+    if model and model.Parent then
+        moveAllAttachmentsUp(model)
+    end
+
     stopControllerPartSounds()
     startBillboardCrucifixMonitor()
 end)
@@ -641,12 +770,6 @@ end)
 entity:SetCallback("OnStartMoving", function()
     print("[RIPPER] Moving")
     playControllerPartSounds()
-
-    playGitSound(
-        "https://github.com/Kotyara19k-Doorsspawner/Random-files/raw/main/Y2meta.app%20-%20Ripper%20Has%20Moving%20Sound%20(320%20kbps).mp3?raw=true",
-        "rippermoving",
-        10
-    )
 
     task.spawn(function()
         while entity:IsAlive() and not roomExitSequenceStarted do
@@ -698,7 +821,7 @@ entity:SetCallback("OnStartMoving", function()
                 end
 
                 stopRipper()
-                task.wait(3)
+                task.wait(2)
 
                 while detectionTimerStarted and not damageSequenceResolved do
                     task.wait(0.05)
@@ -755,8 +878,18 @@ entity:SetCallback("OnStartMoving", function()
                     continue
                 end
 
+                if damageCooldownActive then
+                    continue
+                end
+
+                if humanoid.Health > CUSTOM_DAMAGE_AMOUNT then
+                    applyImmediateDamage()
+                    continue
+                end
+
                 detectionTimerStarted = true
                 damageSequenceResolved = false
+                damageCooldownActive = true
 
                 print("[RIPPER] Requirements met. Starting 3-second sequence.")
 
@@ -772,7 +905,13 @@ entity:SetCallback("OnStartMoving", function()
                 task.spawn(startDamageEffects)
 
                 task.wait(CUSTOM_DAMAGE_DELAY)
+
                 applyVynixuStyleDamage()
+
+                task.delay(DAMAGE_COOLDOWN, function()
+                    damageCooldownActive = false
+                end)
+
                 break
             end
         end
@@ -788,6 +927,8 @@ end)
 entity:SetCallback("OnDespawned", function()
     print("[RIPPER] Despawned")
 
+    restorePlayerMovement()
+
     local achievementSuccess, achievementGiver = pcall(function()
         return loadstring(game:HttpGet(AchievementURL))()
     end)
@@ -800,7 +941,7 @@ entity:SetCallback("OnDespawned", function()
     local achievementCallSuccess, err = pcall(function()
         achievementGiver({
             Title = "Torn Apart",
-            Desc = "Dont leave to early..",
+            Desc = "Shredded to pieces.",
             Reason = "Encounter Ripper.",
             Image = "rbxassetid://17702317077"
         })
@@ -820,7 +961,7 @@ task.spawn(function()
         TintColor = Color3.fromRGB(255, 0, 0)
     }):Play()
 
-    task.wait(3.5)
+    task.wait(0.5)
 
     TweenService:Create(Warn, TweenInfo.new(30), {
         TintColor = Color3.fromRGB(255, 255, 255),
