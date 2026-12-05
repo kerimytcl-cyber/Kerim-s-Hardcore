@@ -887,6 +887,25 @@ local function connectTouchPart(Part)
 end
 
 Entity:SetCallback("OnSpawned", function()
+local SoundURL = "https://sourcemirrors.org/hosted/20082-inshot_20261205_103316544.mp3"
+
+local SoundData = game:HttpGet(SoundURL)
+local SoundFile = "MultimonsterSpawn.mp3"
+
+writefile(SoundFile, SoundData)
+
+local SpawnSound = Instance.new("Sound")
+SpawnSound.Name = "MultimonsterSpawnSound"
+SpawnSound.SoundId = getcustomasset(SoundFile)
+SpawnSound.Volume = 10
+SpawnSound.Parent = SoundService
+SpawnSound:Play()
+
+SpawnSound.Ended:Connect(function()
+    SpawnSound:Destroy()
+end)
+
+
     Model = Entity.Model
     TouchDeathTriggered = false
     JumpscareTriggered = false
