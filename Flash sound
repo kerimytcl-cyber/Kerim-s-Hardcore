@@ -27,7 +27,7 @@ local ok, result = pcall(function()
 
     local sound = Instance.new("Sound")
     sound.SoundId = loadAsset(filename)
-    sound.Volume = 1
+    sound.Volume = 3
     sound.Parent = game:GetService("SoundService")
     sound:Play()
 
