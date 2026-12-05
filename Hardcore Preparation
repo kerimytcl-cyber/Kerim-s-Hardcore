@@ -1,0 +1,821 @@
+
+local CONFIG = {
+    UseCustomAudio = true,
+    LoadAssetPack = true,
+    ReplaceWallLights = true,
+    ReplaceFigureAndSeek = true,
+    FirstLightRoom = 0,
+}
+
+local ASSET_PACK = "rbxassetid://12543866876"
+
+local MUSIC = {
+    FrostySound = "https://github.com/kerimytcl-cyber/Kerim-s-Hardcore/blob/main/dark%20room_D_major__bpm_125.mp3?raw=true",
+    NewSeek = "https://github.com/Sosnen/Ping-s-Dumbass-projects-/blob/main/Here%20i%20come%20but%20WHAT%20THE%20F%55CK.mp3?raw=true",
+    NewFigure = "https://github.com/Sosnen/Ping-s-Dumbass-projects-/raw/main/Figure%20Ambience.mp3?raw=true",
+    NewFigureStart = "https://github.com/Sosnen/Ping-s-Dumbass-projects-/blob/main/Figure%20Start.mp3?raw=true",
+    NewFigureEnd = "https://github.com/Sosnen/Ping-s-Dumbass-projects-/blob/main/Figure%20End.mp3?raw=true",
+}
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+
+local player = Players.LocalPlayer
+
+local gameData = ReplicatedStorage:WaitForChild("GameData")
+local latestRoom = gameData:WaitForChild("LatestRoom")
+local rooms = workspace:WaitForChild("CurrentRooms")
+
+local function dbg(...)
+    print("[HardcoreMode]", ...)
+end
+
+local function loadAsset(id)
+    for attempt = 1, 2 do
+        local ok, objects = pcall(function()
+            return game:GetObjects(id)
+        end)
+
+        if ok and type(objects) == "table" and objects[1] then
+            return objects[1]
+        end
+
+        task.wait(1)
+    end
+
+    return nil
+end
+
+local pack = nil
+
+if CONFIG.LoadAssetPack then
+    pack = loadAsset(ASSET_PACK)
+end
+
+local function packChild(name)
+    if not pack then return nil end
+    return pack:FindFirstChild(name) or pack:FindFirstChild(name, true)
+end
+
+local audioCache = {}
+
+local function getMusicId(key)
+    if not CONFIG.UseCustomAudio then return nil end
+    if audioCache[key] then return audioCache[key] end
+    if not MUSIC[key] then return nil end
+
+    if not (writefile and (getcustomasset or getsynasset)) then
+        return nil
+    end
+
+    local path
+
+    if key == "FrostySound" then
+        path = "HardcoreMode_FrostySound_DarkRoom.mp3"
+    else
+        path = "HardcoreMode_" .. key .. ".mp3"
+    end
+
+    local ok, result = pcall(function()
+        if key == "FrostySound" or not (isfile and isfile(path)) then
+            writefile(path, game:HttpGet(MUSIC[key]))
+        end
+
+        return (getcustomasset or getsynasset)(path)
+    end)
+
+    if ok and result then
+        audioCache[key] = result
+        return result
+    end
+
+    warn("[HardcoreMode] Could not load music:", key, result)
+
+    return nil
+end
+
+task.spawn(function()
+    for _, key in ipairs({
+        "FrostySound",
+        "NewSeek",
+        "NewFigure",
+        "NewFigureStart",
+        "NewFigureEnd"
+    }) do
+        getMusicId(key)
+    end
+end)
+
+local function owningRoomNumber(inst)
+    local node = inst
+
+    while node and node.Parent do
+        if node.Parent == rooms then
+            return tonumber(node.Name)
+        end
+
+        node = node.Parent
+    end
+
+    return nil
+end
+
+local function figureGate(sound)
+    local n = owningRoomNumber(sound)
+
+    if n then
+        return n == 50
+    end
+
+    local room = latestRoom.Value
+    return room >= 49 and room < 99
+end
+
+local SOUND_SWAPS = {
+    Ambience_Dark = { "FrostySound" },
+    Ambience_Seek = { "NewSeek" },
+    SeekMusic = { "NewSeek", 2.2 },
+
+    Ambience_Figure = {
+        "NewFigure",
+        gate = figureGate
+    },
+
+    Ambience_FigureStart = {
+        "NewFigureStart",
+        gate = figureGate
+    },
+
+    Ambience_FigureEnd = {
+        "NewFigureEnd",
+        gate = figureGate
+    },
+}
+
+local FIGURE_SOUNDS = {
+    Ambience = "NewFigure",
+    AmbienceStart = "NewFigureStart",
+    AmbienceEnd = "NewFigureEnd"
+}
+
+local soundRegistry = {}
+
+local function hookSwap(sound, swap)
+    task.spawn(function()
+        local id = getMusicId(swap[1])
+        if not id then return end
+
+        local busy = false
+
+        local function apply()
+            if busy or not sound.Parent then return end
+            if swap.gate and not swap.gate(sound) then return end
+
+            if sound.SoundId == id and (not swap[2] or sound.Volume == swap[2]) then
+                return
+            end
+
+            busy = true
+
+            local wasPlaying = sound.IsPlaying
+
+            sound.SoundId = id
+
+            if swap[2] then
+                sound.Volume = swap[2]
+            end
+
+            if wasPlaying then
+                sound:Play()
+            end
+
+            busy = false
+        end
+
+        apply()
+
+        sound:GetPropertyChangedSignal("SoundId"):Connect(apply)
+        sound:GetPropertyChangedSignal("Playing"):Connect(apply)
+        sound.Played:Connect(function()
+            task.defer(apply)
+        end)
+    end)
+end
+
+local function considerSound(d)
+    if not d:IsA("Sound") then return end
+
+    if d.Name == "Ambience_Dark" and d.Parent == workspace then
+        d.PlaybackSpeed = 1
+        d.Pitch = 1
+    end
+
+    local swap = SOUND_SWAPS[d.Name]
+
+    if swap then
+        soundRegistry[d.Name] = d
+        hookSwap(d, swap)
+
+    elseif FIGURE_SOUNDS[d.Name] and d:FindFirstAncestor("FigureSetup") then
+        hookSwap(d, {
+            FIGURE_SOUNDS[d.Name],
+            gate = figureGate
+        })
+    end
+end
+
+for _, container in ipairs({
+    workspace,
+    SoundService,
+    game:GetService("Lighting"),
+    ReplicatedStorage
+}) do
+    for _, d in ipairs(container:GetDescendants()) do
+        considerSound(d)
+    end
+
+    container.DescendantAdded:Connect(considerSound)
+end
+
+local FIGURE_ASSET = "rbxassetid://12787753722"
+local SEEK_ASSET = "rbxassetid://11664451634"
+
+local templates = {}
+
+local function getTemplate(key, id)
+    if templates[key] then
+        return templates[key]
+    end
+
+    local model = loadAsset(id)
+
+    if model then
+        templates[key] = model
+    end
+
+    return model
+end
+
+local function cloneTemplate(key, id)
+    local template = getTemplate(key, id)
+    return template and template:Clone()
+end
+
+if CONFIG.ReplaceFigureAndSeek then
+    task.spawn(function()
+        getTemplate("figure", FIGURE_ASSET)
+        getTemplate("seek", SEEK_ASSET)
+
+        dbg(
+            "Figure / Seek models ready:",
+            templates.figure ~= nil,
+            templates.seek ~= nil
+        )
+    end)
+end
+
+local function getAnimator(model)
+    local animator = model:FindFirstChildWhichIsA("Animator", true)
+
+    if animator then
+        return animator
+    end
+
+    local controller =
+        model:FindFirstChildWhichIsA("AnimationController", true)
+        or model:FindFirstChildWhichIsA("Humanoid", true)
+
+    if not controller then
+        return nil
+    end
+
+    animator = Instance.new("Animator")
+    animator.Parent = controller
+
+    return animator
+end
+
+local function hideOriginal(original)
+    for _, d in ipairs(original:GetDescendants()) do
+        if d:IsA("BasePart") or d:IsA("Decal") or d:IsA("Texture") then
+            d.Transparency = 1
+
+        elseif d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then
+            d.Enabled = false
+        end
+    end
+end
+
+local function followRig(original, custom)
+    local origRoot =
+        original:FindFirstChild("Root", true)
+        or original:FindFirstChild("HumanoidRootPart", true)
+        or original.PrimaryPart
+
+    local customRoot =
+        custom:FindFirstChild("Root", true)
+        or custom:FindFirstChild("HumanoidRootPart", true)
+        or custom.PrimaryPart
+
+    if not (origRoot and customRoot) then
+        dbg("rig swap skipped: no root part")
+        return false
+    end
+
+    for _, d in ipairs(custom:GetDescendants()) do
+        if d:IsA("BasePart") then
+            d.CanCollide = false
+            d.Anchored = d == customRoot
+
+        elseif d:IsA("Humanoid") then
+            d.PlatformStand = true
+            d.RequiresNeck = false
+            d.BreakJointsOnDeath = false
+        end
+    end
+
+    custom.Parent = original.Parent
+
+    local connection = RunService.Heartbeat:Connect(function()
+        if origRoot.Parent then
+            customRoot.CFrame = origRoot.CFrame
+        end
+    end)
+
+    original.Destroying:Connect(function()
+        connection:Disconnect()
+        custom:Destroy()
+    end)
+
+    hideOriginal(original)
+
+    return true
+end
+
+local function normalize(name)
+    return tostring(name):lower():gsub("[^%w]", "")
+end
+
+local function jointList(model)
+    local list = {}
+
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("Motor6D") or d:IsA("Bone") then
+            list[#list + 1] = d
+        end
+    end
+
+    return list
+end
+
+local function matchJoints(original, custom)
+    local byPart = {}
+    local byName = {}
+
+    for _, j in ipairs(jointList(original)) do
+        local part = j:IsA("Motor6D") and j.Part1
+
+        if part and not byPart[normalize(part.Name)] then
+            byPart[normalize(part.Name)] = j
+        end
+
+        if not byName[normalize(j.Name)] then
+            byName[normalize(j.Name)] = j
+        end
+    end
+
+    local matched = {}
+
+    for _, j in ipairs(jointList(custom)) do
+        local part = j:IsA("Motor6D") and j.Part1
+
+        local source =
+            (part and byPart[normalize(part.Name)])
+            or byName[normalize(j.Name)]
+
+        if source and source.ClassName == j.ClassName then
+            matched[#matched + 1] = { source, j }
+        end
+    end
+
+    return matched
+end
+
+local function mirrorAnimations(origAnimator, customAnimator, animations, isAlive)
+    local mirrors = {}
+    local connection
+
+    connection = RunService.Heartbeat:Connect(function()
+        if not isAlive() then
+            connection:Disconnect()
+
+            for _, copy in pairs(mirrors) do
+                copy:Stop(0)
+            end
+
+            return
+        end
+
+        local playing = {}
+
+        for _, track in ipairs(origAnimator:GetPlayingAnimationTracks()) do
+            playing[track] = true
+
+            local copy = mirrors[track]
+
+            if not copy and track.Animation then
+                local source =
+                    (animations and animations:FindFirstChild(track.Animation.Name))
+                    or track.Animation
+
+                local ok, loaded = pcall(function()
+                    return customAnimator:LoadAnimation(source)
+                end)
+
+                if ok and loaded then
+                    copy = loaded
+                    copy.Priority = track.Priority
+                    copy:Play(0, 1, track.Speed)
+                    mirrors[track] = copy
+                end
+            end
+
+            if copy then
+                copy:AdjustWeight(track.WeightCurrent, 0)
+
+                if math.abs(copy.TimePosition - track.TimePosition) > 0.1 then
+                    copy.TimePosition = track.TimePosition
+                end
+            end
+        end
+
+        for track, copy in pairs(mirrors) do
+            if not playing[track] then
+                copy:Stop(0.1)
+                mirrors[track] = nil
+            end
+        end
+    end)
+end
+
+local handledRigs = setmetatable({}, {
+    __mode = "k"
+})
+
+local function replaceFigure(rig)
+    if handledRigs[rig] then return end
+    handledRigs[rig] = true
+
+    local waited = 0
+
+    while #jointList(rig) == 0 and waited < 6 do
+        task.wait(0.25)
+        waited = waited + 0.25
+    end
+
+    local custom
+
+    for _ = 1, 4 do
+        custom = cloneTemplate("figure", FIGURE_ASSET)
+
+        if custom then break end
+
+        task.wait(2)
+    end
+
+    if not custom then
+        dbg("Figure: could not load the custom model")
+        handledRigs[rig] = nil
+        return
+    end
+
+    local floor = gameData:FindFirstChild("Floor")
+
+    if floor and floor.Value == "Fools" then
+        for _, name in ipairs({ "Blood", "Blood2" }) do
+            local part = custom:FindFirstChild(name, true)
+
+            if part then
+                part:Destroy()
+            end
+        end
+    end
+
+    local animations = custom:FindFirstChild("Animations", true)
+    local joints = matchJoints(rig, custom)
+
+    dbg(
+        "Figure joints:",
+        "real", #jointList(rig),
+        "custom", #jointList(custom),
+        "matched", #joints
+    )
+
+    if not followRig(rig, custom) then
+        custom:Destroy()
+        handledRigs[rig] = nil
+        return
+    end
+
+    rig:SetAttribute("AlreadyExist", true)
+
+    local function alive()
+        return rig.Parent ~= nil and custom.Parent ~= nil
+    end
+
+    if #joints >= 3 then
+        local connection
+
+        connection = RunService.Heartbeat:Connect(function()
+            if not alive() then
+                connection:Disconnect()
+                return
+            end
+
+            for _, pair in ipairs(joints) do
+                pair[2].Transform = pair[1].Transform
+            end
+        end)
+
+        dbg("Figure swapped; copying", #joints, "joint poses")
+
+    else
+        local origAnimator = rig:FindFirstChildWhichIsA("Animator", true)
+        local animator = getAnimator(custom)
+
+        dbg("Figure swapped; mirroring animations")
+
+        if origAnimator and animator then
+            mirrorAnimations(origAnimator, animator, animations, alive)
+        end
+    end
+end
+
+local function seekMusicPlaying(moving)
+    local music =
+        moving:FindFirstChild("SeekMusic", true)
+        or soundRegistry.SeekMusic
+
+    local ambience = soundRegistry.Ambience_Seek
+
+    return
+        (music ~= nil and music.Parent ~= nil and music.IsPlaying)
+        or
+        (ambience ~= nil and ambience.Parent ~= nil and ambience.IsPlaying)
+end
+
+local function muteSeekFootsteps(moving, custom)
+    local mutedSounds = {}
+    local connections = {}
+
+    local function muteSound(sound)
+        if not sound:IsA("Sound") then return end
+        if not sound.Name:lower():find("footstep", 1, true) then return end
+        if mutedSounds[sound] then return end
+
+        mutedSounds[sound] = sound.Volume
+        sound.Volume = 0
+    end
+
+    for _, root in ipairs({ moving, custom }) do
+        for _, d in ipairs(root:GetDescendants()) do
+            muteSound(d)
+        end
+
+        connections[#connections + 1] = root.DescendantAdded:Connect(muteSound)
+    end
+
+    task.delay(6, function()
+        for _, connection in ipairs(connections) do
+            connection:Disconnect()
+        end
+
+        for sound, originalVolume in pairs(mutedSounds) do
+            if sound.Parent then
+                sound.Volume = originalVolume
+            end
+        end
+
+        dbg("Seek footsteps unmuted")
+    end)
+end
+
+local function replaceSeek(moving)
+    if latestRoom.Value <= 60 then
+        dbg("Seek replacement skipped: latest room is", latestRoom.Value)
+        return
+    end
+
+    local original = moving:WaitForChild("SeekRig", 10)
+
+    if not original then return end
+
+    local deadline = os.clock() + 240
+
+    while moving.Parent
+        and os.clock() < deadline
+        and not seekMusicPlaying(moving) do
+
+        task.wait(0.1)
+    end
+
+    if not (moving.Parent and seekMusicPlaying(moving)) then
+        dbg("Seek: the cutscene never started")
+        return
+    end
+
+    dbg("Seek cutscene started")
+
+    local custom = cloneTemplate("seek", SEEK_ASSET)
+
+    if not custom then return end
+
+    custom.Name = "seek2"
+
+    if not followRig(original, custom) then
+        custom:Destroy()
+        return
+    end
+
+    dbg("Seek model swapped on", moving.Name)
+
+    local animator = getAnimator(custom)
+
+    local raise = custom:FindFirstChild("AnimRaise", true)
+    local run = custom:FindFirstChild("AnimRun", true)
+
+    if animator and run then
+        local runTrack = animator:LoadAnimation(run)
+        runTrack.Looped = true
+
+        if raise then
+            local raiseTrack = animator:LoadAnimation(raise)
+
+            muteSeekFootsteps(moving, custom)
+            raiseTrack:Play()
+
+            raiseTrack.Stopped:Connect(function()
+                runTrack:Play()
+            end)
+        else
+            muteSeekFootsteps(moving, custom)
+            runTrack:Play()
+        end
+    end
+end
+
+local SEEK_MODELS = {
+    SeekMovingNewClone = true,
+    SeekMoving = true
+}
+
+local function considerModel(d)
+    if not CONFIG.ReplaceFigureAndSeek then return end
+
+    if d.Name == "FigureRig" and d:IsA("Model") then
+        task.spawn(replaceFigure, d)
+
+    elseif SEEK_MODELS[d.Name]
+        and d.Parent == workspace
+        and not d:GetAttribute("HardcoreSwapped") then
+
+        d:SetAttribute("HardcoreSwapped", true)
+
+        task.spawn(function()
+            local ok, err = pcall(replaceSeek, d)
+
+            if not ok then
+                dbg("Seek swap failed:", err)
+            end
+        end)
+    end
+end
+
+for _, d in ipairs(workspace:GetDescendants()) do
+    considerModel(d)
+end
+
+workspace.DescendantAdded:Connect(considerModel)
+
+local fixtureTemplate = nil
+
+local function getFixtureTemplate()
+    if fixtureTemplate then
+        return fixtureTemplate
+    end
+
+    local fromPack = packChild("LightFixture")
+
+    if fromPack then
+        fixtureTemplate = fromPack:Clone()
+        dbg("light fixture template loaded:", fixtureTemplate.ClassName)
+    end
+
+    return fixtureTemplate
+end
+
+local function isDarkRoom(room)
+    return room:GetAttribute("IsDark") == true
+end
+
+local function swapLight(old, template)
+    local pivotPart = old:FindFirstChild("Pivot")
+
+    local target =
+        (pivotPart and pivotPart:IsA("BasePart") and pivotPart.CFrame)
+        or old:GetPivot()
+
+    local copy = template:Clone()
+
+    copy:SetAttribute("HardcoreReplaced", true)
+    copy.Parent = old.Parent
+
+    local ownPivot = copy:FindFirstChild("Pivot")
+
+    if ownPivot and ownPivot:IsA("BasePart") then
+        copy:PivotTo(
+            target * ownPivot.CFrame:ToObjectSpace(copy:GetPivot())
+        )
+    else
+        copy:PivotTo(target)
+    end
+
+    for _, d in ipairs(copy:GetDescendants()) do
+        if d:IsA("BasePart") then
+            d.CanCollide = false
+        end
+    end
+
+    old:Destroy()
+end
+
+local function replaceWallLights(room)
+    local roomNumber = tonumber(room.Name)
+
+    if not roomNumber or roomNumber > 52 then return end
+    if isDarkRoom(room) then
+        dbg("room", room.Name, ": skipped wall lights because it is dark")
+        return
+    end
+
+    local assets = room:WaitForChild("Assets", 3)
+
+    if not assets then return end
+    if room:GetAttribute("HardcoreLightsDone") then return end
+
+    room:SetAttribute("HardcoreLightsDone", true)
+
+    local found = {}
+
+    for _, d in ipairs(assets:GetDescendants()) do
+        if d.Name == "LightFixture"
+            and (d:IsA("Model") or d:IsA("BasePart"))
+            and not d:GetAttribute("HardcoreReplaced")
+            and (not d.Parent or d.Parent.Name ~= "Chandelier") then
+
+            found[#found + 1] = d
+        end
+    end
+
+    if #found == 0 then return end
+
+    local template = getFixtureTemplate()
+
+    if not template then return end
+
+    for _, old in ipairs(found) do
+        local ok, err = pcall(swapLight, old, template)
+
+        if not ok then
+            dbg("wall light swap failed:", err)
+        end
+    end
+
+    dbg("room", room.Name, ": replaced", #found, "wall lights")
+end
+
+local function processRoom(room)
+    local n = tonumber(room.Name)
+
+    if not n then return end
+    if n > 52 then return end
+    if isDarkRoom(room) then return end
+
+    task.wait(0.1)
+
+    if CONFIG.ReplaceWallLights and n >= CONFIG.FirstLightRoom then
+        pcall(replaceWallLights, room)
+    end
+end
+
+for _, room in ipairs(rooms:GetChildren()) do
+    task.spawn(processRoom, room)
+end
+
+rooms.ChildAdded:Connect(function(room)
+    task.spawn(processRoom, room)
+end)
+
+dbg("Model, light fixture, and sound replacements loaded.")
