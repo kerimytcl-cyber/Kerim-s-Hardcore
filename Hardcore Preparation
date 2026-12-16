@@ -21,6 +21,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
+local Lighting = game:GetService("Lighting")
 
 local player = Players.LocalPlayer
 
@@ -30,6 +31,20 @@ local rooms = workspace:WaitForChild("CurrentRooms")
 
 local function dbg(...)
     print("[HardcoreMode]", ...)
+end
+
+local function scanBatched(root, callback, batchSize)
+    batchSize = batchSize or 100
+
+    local descendants = root:GetDescendants()
+
+    for index, obj in ipairs(descendants) do
+        callback(obj)
+
+        if index % batchSize == 0 then
+            task.wait()
+        end
+    end
 end
 
 local function loadAsset(id)
@@ -49,9 +64,16 @@ local function loadAsset(id)
 end
 
 local pack = nil
+local packReady = false
 
 if CONFIG.LoadAssetPack then
-    pack = loadAsset(ASSET_PACK)
+    task.spawn(function()
+        pack = loadAsset(ASSET_PACK)
+        packReady = true
+        dbg("Asset pack loaded:", pack ~= nil)
+    end)
+else
+    packReady = true
 end
 
 local function packChild(name)
@@ -198,6 +220,7 @@ local function hookSwap(sound, swap)
 
         sound:GetPropertyChangedSignal("SoundId"):Connect(apply)
         sound:GetPropertyChangedSignal("Playing"):Connect(apply)
+
         sound.Played:Connect(function()
             task.defer(apply)
         end)
@@ -229,14 +252,11 @@ end
 for _, container in ipairs({
     workspace,
     SoundService,
-    game:GetService("Lighting"),
+    Lighting,
     ReplicatedStorage
 }) do
-    for _, d in ipairs(container:GetDescendants()) do
-        considerSound(d)
-    end
-
     container.DescendantAdded:Connect(considerSound)
+    scanBatched(container, considerSound, 150)
 end
 
 local FIGURE_ASSET = "rbxassetid://12787753722"
@@ -693,17 +713,23 @@ local function considerModel(d)
     end
 end
 
-for _, d in ipairs(workspace:GetDescendants()) do
-    considerModel(d)
-end
-
 workspace.DescendantAdded:Connect(considerModel)
+
+task.spawn(function()
+    scanBatched(workspace, considerModel, 150)
+end)
 
 local fixtureTemplate = nil
 
 local function getFixtureTemplate()
     if fixtureTemplate then
         return fixtureTemplate
+    end
+
+    local deadline = os.clock() + 15
+
+    while not packReady and os.clock() < deadline do
+        task.wait(0.1)
     end
 
     local fromPack = packChild("LightFixture")
@@ -720,8 +746,197 @@ local function isDarkRoom(room)
     return room:GetAttribute("IsDark") == true
 end
 
+local LIGHT_PROPERTIES = {
+    "Enabled",
+    "Brightness",
+    "Color",
+    "Shadows",
+    "Range",
+    "Angle",
+    "Face"
+}
+
+local function isLightObject(obj)
+    return obj:IsA("PointLight")
+        or obj:IsA("SpotLight")
+        or obj:IsA("SurfaceLight")
+end
+
+local function getLights(root)
+    local lights = {}
+
+    if isLightObject(root) then
+        lights[#lights + 1] = root
+    end
+
+    for _, d in ipairs(root:GetDescendants()) do
+        if isLightObject(d) then
+            lights[#lights + 1] = d
+        end
+    end
+
+    return lights
+end
+
+local function getFixtureVisualObjects(fixture)
+    local objects = { fixture }
+
+    for _, obj in ipairs(fixture:GetDescendants()) do
+        objects[#objects + 1] = obj
+    end
+
+    return objects
+end
+
+local function saveFixtureAppearance(fixture)
+    local saved = {}
+
+    for _, obj in ipairs(getFixtureVisualObjects(fixture)) do
+        if obj:IsA("BasePart") then
+            saved[obj] = {
+                Type = "Part",
+                LocalTransparencyModifier = obj.LocalTransparencyModifier
+            }
+
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            saved[obj] = {
+                Type = "Texture",
+                Transparency = obj.Transparency
+            }
+
+        elseif obj:IsA("ParticleEmitter")
+            or obj:IsA("Beam")
+            or obj:IsA("Trail") then
+
+            saved[obj] = {
+                Type = "Effect",
+                Enabled = obj.Enabled
+            }
+        end
+    end
+
+    return saved
+end
+
+local function setFixtureVisible(fixture, visible, saved)
+    if not fixture or not fixture.Parent then return end
+
+    for _, obj in ipairs(getFixtureVisualObjects(fixture)) do
+        local state = saved and saved[obj]
+
+        if obj:IsA("BasePart") then
+            if visible then
+                obj.LocalTransparencyModifier =
+                    state and state.LocalTransparencyModifier or 0
+            else
+                obj.LocalTransparencyModifier = 1
+            end
+
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            if visible then
+                if state then
+                    obj.Transparency = state.Transparency
+                end
+            else
+                obj.Transparency = 1
+            end
+
+        elseif obj:IsA("ParticleEmitter")
+            or obj:IsA("Beam")
+            or obj:IsA("Trail") then
+
+            if visible then
+                if state then
+                    obj.Enabled = state.Enabled
+                end
+            else
+                obj.Enabled = false
+            end
+        end
+    end
+end
+
+local function synchronizeLight(original, replacement, onFlicker)
+    local connections = {}
+
+    local function synchronize(property)
+        if not original.Parent or not replacement.Parent then return end
+
+        pcall(function()
+            replacement[property] = original[property]
+        end)
+    end
+
+    for _, property in ipairs(LIGHT_PROPERTIES) do
+        synchronize(property)
+
+        local ok, signal = pcall(function()
+            return original:GetPropertyChangedSignal(property)
+        end)
+
+        if ok then
+            connections[#connections + 1] = signal:Connect(function()
+                synchronize(property)
+
+                if property == "Enabled" or property == "Brightness" then
+                    onFlicker()
+                end
+            end)
+        end
+    end
+
+    return connections
+end
+
+local function syncFixtureLights(old, copy, onFlicker)
+    local originalLights = getLights(old)
+    local replacementLights = getLights(copy)
+
+    local matched = {}
+
+    for _, original in ipairs(originalLights) do
+        local replacement = nil
+
+        for _, candidate in ipairs(replacementLights) do
+            if not matched[candidate]
+                and candidate.ClassName == original.ClassName
+                and candidate.Name == original.Name then
+
+                replacement = candidate
+                break
+            end
+        end
+
+        if not replacement then
+            for _, candidate in ipairs(replacementLights) do
+                if not matched[candidate]
+                    and candidate.ClassName == original.ClassName then
+
+                    replacement = candidate
+                    break
+                end
+            end
+        end
+
+        if replacement then
+            matched[replacement] = true
+            synchronizeLight(original, replacement, onFlicker)
+        else
+            dbg("No matching replacement light for:", original.Name, original.ClassName)
+        end
+    end
+
+    dbg(
+        "Light synchronization:",
+        #originalLights,
+        "original lights;",
+        #replacementLights,
+        "replacement lights"
+    )
+end
+
 local function swapLight(old, template)
-    local pivotPart = old:FindFirstChild("Pivot")
+    local pivotPart = old:FindFirstChild("Pivot", true)
 
     local target =
         (pivotPart and pivotPart:IsA("BasePart") and pivotPart.CFrame)
@@ -732,7 +947,7 @@ local function swapLight(old, template)
     copy:SetAttribute("HardcoreReplaced", true)
     copy.Parent = old.Parent
 
-    local ownPivot = copy:FindFirstChild("Pivot")
+    local ownPivot = copy:FindFirstChild("Pivot", true)
 
     if ownPivot and ownPivot:IsA("BasePart") then
         copy:PivotTo(
@@ -748,13 +963,153 @@ local function swapLight(old, template)
         end
     end
 
-    old:Destroy()
+    local originalAppearance = saveFixtureAppearance(old)
+    local customAppearance = saveFixtureAppearance(copy)
+
+    local broken = false
+    local flickering = false
+    local lastFlicker = 0
+    local flickerDuration = 0.5
+    local changingVisibility = false
+
+    local function setVisibility(originalVisible)
+        changingVisibility = true
+
+        setFixtureVisible(old, originalVisible, originalAppearance)
+        setFixtureVisible(copy, not originalVisible, customAppearance)
+
+        changingVisibility = false
+    end
+
+    local function showOriginal()
+        if not old.Parent then return end
+        setVisibility(true)
+    end
+
+    local function showCustom()
+        if broken or flickering then return end
+        if not old.Parent or not copy.Parent then return end
+
+        setVisibility(false)
+    end
+
+    local function onFlicker()
+        if broken then return end
+
+        lastFlicker = os.clock()
+
+        if not flickering then
+            flickering = true
+            showOriginal()
+        end
+    end
+
+    local function markBroken()
+        if broken then return end
+
+        broken = true
+        flickering = false
+
+        showOriginal()
+
+        dbg("Fixture broken; original appearance restored")
+    end
+
+    local visualProperties = {
+        "Transparency",
+        "Color",
+        "Material",
+        "Reflectance",
+        "Size",
+        "MeshId",
+        "TextureID"
+    }
+
+    local function watchForBreakage(obj)
+        if not (
+            obj:IsA("BasePart")
+            or obj:IsA("Decal")
+            or obj:IsA("Texture")
+            or obj:IsA("SpecialMesh")
+        ) then
+            return
+        end
+
+        local baseline = {}
+
+        for _, property in ipairs(visualProperties) do
+            local ok, value = pcall(function()
+                return obj[property]
+            end)
+
+            if ok then
+                baseline[property] = value
+            end
+        end
+
+        for property, originalValue in pairs(baseline) do
+            local ok, signal = pcall(function()
+                return obj:GetPropertyChangedSignal(property)
+            end)
+
+            if ok then
+                signal:Connect(function()
+                    if broken or changingVisibility then return end
+                    if not obj.Parent then return end
+
+                    local success, current = pcall(function()
+                        return obj[property]
+                    end)
+
+                    if success and current ~= originalValue then
+                        markBroken()
+                    end
+                end)
+            end
+        end
+    end
+
+    for _, obj in ipairs(getFixtureVisualObjects(old)) do
+        watchForBreakage(obj)
+    end
+
+    old.DescendantAdded:Connect(function()
+        if not changingVisibility then
+            markBroken()
+        end
+    end)
+
+    old.DescendantRemoving:Connect(function()
+        if not changingVisibility then
+            markBroken()
+        end
+    end)
+
+    syncFixtureLights(old, copy, onFlicker)
+
+    setVisibility(false)
+
+    task.spawn(function()
+        while old.Parent and copy.Parent and not broken do
+            if flickering and os.clock() - lastFlicker >= flickerDuration then
+                flickering = false
+                showCustom()
+
+                dbg("Fixture flickering ended; custom fixture restored")
+            end
+
+            task.wait(0.05)
+        end
+    end)
+
+    old:SetAttribute("HardcoreReplaced", true)
 end
 
 local function replaceWallLights(room)
     local roomNumber = tonumber(room.Name)
 
     if not roomNumber or roomNumber > 52 then return end
+
     if isDarkRoom(room) then
         dbg("room", room.Name, ": skipped wall lights because it is dark")
         return
@@ -769,7 +1124,7 @@ local function replaceWallLights(room)
 
     local found = {}
 
-    for _, d in ipairs(assets:GetDescendants()) do
+    scanBatched(assets, function(d)
         if d.Name == "LightFixture"
             and (d:IsA("Model") or d:IsA("BasePart"))
             and not d:GetAttribute("HardcoreReplaced")
@@ -777,7 +1132,7 @@ local function replaceWallLights(room)
 
             found[#found + 1] = d
         end
-    end
+    end, 100)
 
     if #found == 0 then return end
 
