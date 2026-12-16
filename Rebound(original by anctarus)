@@ -1,31 +1,19 @@
+
 local function GitAud(soundgit, filename)
-
     local url = soundgit
-
     local FileName = filename
-
     writefile(FileName .. ".mp3", game:HttpGet(url))
-
     return (getcustomasset or getsynasset)(FileName .. ".mp3")
-
 end
 
 local function CustomGitSound(soundlink, vol, filename)
-
     local sound = Instance.new("Sound")
-
     sound.SoundId = GitAud(soundlink, filename)
-
     sound.Parent = workspace
-
     sound.Name = "reboundspawn"
-
     sound.Volume = 1
-
     sound.PlaybackSpeed = 1
-
     sound:Play()
-
 end
 
 CustomGitSound("https://github.com/Anctarus7105/Custom-Sounds/raw/main/ReboundWarning.mp3", 1, "reboundspawn")
@@ -64,6 +52,11 @@ local function LoadCustomInstance(assetId, parent)
 end
 
 local function Move(reverseDirection, isFirstSpawn)
+
+    if not isFirstSpawn then
+        task.wait(1)
+    end
+
     local s = LoadCustomInstance("12254145022", workspace)
 
     local val = 30
@@ -88,7 +81,7 @@ local function Move(reverseDirection, isFirstSpawn)
             reboundMoveSound.Volume = 1
             reboundMoveSound.PlaybackSpeed = 1
             reboundMoveSound.Looped = true
-            reboundMoveSound.RollOffMaxDistance = 1000
+            reboundMoveSound.RollOffMaxDistance = 200
         else
             s:Destroy()
             s = nil
@@ -116,7 +109,7 @@ local function Move(reverseDirection, isFirstSpawn)
     local roomWaitStart = tick()
 
     while not targetRoom and tick() - roomWaitStart < 10 do
-        wait(0.1)
+        task.wait(0.1)
 
         latestRoom = game.ReplicatedStorage.GameData.LatestRoom.Value
 
@@ -157,7 +150,7 @@ local function Move(reverseDirection, isFirstSpawn)
     local spawnWaitStart = tick()
 
     while not spawnPart and tick() - spawnWaitStart < 10 do
-        wait(0.1)
+        task.wait(0.1)
 
         if reverseDirection then
             spawnPart = targetRoom:FindFirstChild("RoomEntrance")
@@ -215,9 +208,9 @@ local function Move(reverseDirection, isFirstSpawn)
     end
 
     if reverseDirection then
-        wait(5)
+        task.wait(4)
     else
-        wait(8)
+        task.wait(5)
     end
 
     local reboundRumble = Instance.new("Sound")
@@ -231,9 +224,9 @@ local function Move(reverseDirection, isFirstSpawn)
     reboundRumble.PlaybackSpeed = 1
     reboundRumble:Play()
 
-    spawn(function()
+    task.spawn(function()
         while entity ~= nil and entity.Parent ~= nil do
-            wait(0.5)
+            task.wait(0.5)
 
             local v = game.Players.LocalPlayer
             local character = v.Character
@@ -344,7 +337,7 @@ local function Move(reverseDirection, isFirstSpawn)
                                         })
                                     end)
 
-                                    wait(0.5)
+                                    task.wait(0.5)
 
                                     game.TweenService:Create(static, TweenInfo.new(1), {
                                         ImageTransparency = 1
@@ -354,7 +347,7 @@ local function Move(reverseDirection, isFirstSpawn)
                                         ImageTransparency = 1
                                     }):Play()
 
-                                    wait(1)
+                                    task.wait(1)
                                     gui:Destroy()
                                 end)()
                             end
@@ -386,6 +379,41 @@ local function Move(reverseDirection, isFirstSpawn)
         reboundMoveSound:Play()
     end
 
+    local function MoveToRoom(room)
+        if not room or not entity or not entity.Parent then
+            return false
+        end
+
+        local exit = room:FindFirstChild("RoomExit")
+
+        if not exit then
+            return false
+        end
+
+        local tween = game.TweenService:Create(
+            entity,
+            TweenInfo.new(2, Enum.EasingStyle.Sine),
+            {CFrame = exit.CFrame}
+        )
+
+        tween:Play()
+        tween.Completed:Wait()
+
+        if not firstMovementFinished then
+            firstMovementFinished = true
+
+            task.delay(1, function()
+                local Warn = game.Lighting:FindFirstChild("ReboundWarn")
+
+                if Warn then
+                    Warn:Destroy()
+                end
+            end)
+        end
+
+        return true
+    end
+
     if reverseDirection then
         local oldestRoomNumber = nil
 
@@ -397,68 +425,26 @@ local function Move(reverseDirection, isFirstSpawn)
             end
         end
 
-        if oldestRoomNumber then
-            for i = oldestRoomNumber, latestRoom do
-                if gruh:FindFirstChild(tostring(i)) then
-                    local room = gruh[tostring(i)]
+        local currentRoom = oldestRoomNumber and gruh:FindFirstChild(tostring(oldestRoomNumber))
 
-                    if room:FindFirstChild("RoomExit") and entity then
-                        local a = room.RoomExit
-
-                        local tween = game.TweenService:Create(
-                            entity,
-                            TweenInfo.new(2, Enum.EasingStyle.Sine),
-                            {CFrame = a.CFrame}
-                        )
-
-                        tween:Play()
-                        tween.Completed:Wait()
-
-                        if not firstMovementFinished then
-                            firstMovementFinished = true
-
-                            task.delay(1, function()
-                                local Warn = game.Lighting:FindFirstChild("ReboundWarn")
-
-                                if Warn then
-                                    Warn:Destroy()
-                                end
-                            end)
-                        end
-                    end
-                end
+        while currentRoom and entity and entity.Parent do
+            if not MoveToRoom(currentRoom) then
+                break
             end
+
+            local nextRoomNumber = tonumber(currentRoom.Name) + 1
+            currentRoom = gruh:FindFirstChild(tostring(nextRoomNumber))
         end
     else
-        for i = latestRoom, 1, -1 do
-            if gruh:FindFirstChild(tostring(i)) then
-                local room = gruh[tostring(i)]
+        local currentRoom = gruh:FindFirstChild(tostring(latestRoom))
 
-                if room:FindFirstChild("RoomEntrance") and entity then
-                    local a = room.RoomExit
-
-                    local tween = game.TweenService:Create(
-                        entity,
-                        TweenInfo.new(2, Enum.EasingStyle.Sine),
-                        {CFrame = a.CFrame}
-                    )
-
-                    tween:Play()
-                    tween.Completed:Wait()
-
-                    if not firstMovementFinished then
-                        firstMovementFinished = true
-
-                        task.delay(1, function()
-                            local Warn = game.Lighting:FindFirstChild("ReboundWarn")
-
-                            if Warn then
-                                Warn:Destroy()
-                            end
-                        end)
-                    end
-                end
+        while currentRoom and entity and entity.Parent do
+            if not MoveToRoom(currentRoom) then
+                break
             end
+
+            local nextRoomNumber = tonumber(currentRoom.Name) - 1
+            currentRoom = gruh:FindFirstChild(tostring(nextRoomNumber))
         end
     end
 
