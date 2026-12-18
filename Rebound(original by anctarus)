@@ -1,486 +1,697 @@
 
 local function GitAud(soundgit, filename)
-    local url = soundgit
-    local FileName = filename
-    writefile(FileName .. ".mp3", game:HttpGet(url))
-    return (getcustomasset or getsynasset)(FileName .. ".mp3")
+	local url = soundgit
+	local FileName = filename
+	writefile(FileName .. ".mp3", game:HttpGet(url))
+	return (getcustomasset or getsynasset)(FileName .. ".mp3")
 end
 
 local function CustomGitSound(soundlink, vol, filename)
-    local sound = Instance.new("Sound")
-    sound.SoundId = GitAud(soundlink, filename)
-    sound.Parent = workspace
-    sound.Name = "reboundspawn"
-    sound.Volume = 1
-    sound.PlaybackSpeed = 1
-    sound:Play()
+	local sound = Instance.new("Sound")
+	sound.SoundId = GitAud(soundlink, filename)
+	sound.Parent = workspace
+	sound.Name = "reboundspawn"
+	sound.Volume = vol or 1
+	sound.PlaybackSpeed = 1
+	sound:Play()
+	return sound
 end
 
-CustomGitSound("https://github.com/Anctarus7105/Custom-Sounds/raw/main/ReboundWarning.mp3", 1, "reboundspawn")
+local reboundSpawnSound = CustomGitSound(
+	"https://github.com/Anctarus7105/Custom-Sounds/raw/main/ReboundWarning.mp3",
+	1,
+	"reboundspawn"
+)
 
-wait(0)
+
 
 local maxRebounds = 3
+local reboundEncounterEnded = false
+
+local CRUCIFIX_NAME = "Crucifix"
+local CRUCIFIX_HOLD_TIME = 0.25
+
+local Spawner
+local spawnerLoading = true
+
+task.spawn(function()
+	local ok, result = pcall(function()
+		return loadstring(game:HttpGet("https://raw.githubusercontent.com/RegularVynixu/DOORS-Entity-Spawner-V2/main/init.luau"))()
+	end)
+
+	if ok then
+		Spawner = result
+	else
+		warn("[Rebound] Failed to load Vynixu spawner: " .. tostring(result))
+	end
+
+	spawnerLoading = false
+end)
 
 local cameraShaker = require(game.ReplicatedStorage.CameraShaker)
 local camera = workspace.CurrentCamera
 
 local camShake = cameraShaker.new(Enum.RenderPriority.Camera.Value, function(cf)
-    camera.CFrame = camera.CFrame * cf
+	camera.CFrame = camera.CFrame * cf
 end)
 
 local function LoadCustomInstance(assetId, parent)
-    local success, result = pcall(function()
-        return game:GetObjects("rbxassetid://" .. assetId)[1]
-    end)
+	local success, result = pcall(function()
+		return game:GetObjects("rbxassetid://" .. assetId)[1]
+	end)
 
-    if success and result then
-        local model = result
-        model.Parent = parent or workspace
+	if success and result then
+		local model = result
+		model.Parent = parent or workspace
 
-        pcall(function()
-            model:SetAttribute("LoadedByExecutor", true)
-        end)
+		pcall(function()
+			model:SetAttribute("LoadedByExecutor", true)
+		end)
 
-        print("✅ [LoadCustomInstance]: Model " .. model.Name .. " successfully loaded into " .. model.Parent:GetFullName())
+		print("✅ [LoadCustomInstance]: Model " .. model.Name .. " successfully loaded into " .. model.Parent:GetFullName())
 
-        return model
-    end
+		return model
+	end
 
-    warn("❌ [LoadCustomInstance]: Failed to load model ID " .. tostring(assetId) .. ".")
-    return nil
+	warn("❌ [LoadCustomInstance]: Failed to load model ID " .. tostring(assetId) .. ".")
+	return nil
+end
+
+local function IsHoldingCrucifix(character)
+	if not character then
+		return false
+	end
+
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") and (child.Name == CRUCIFIX_NAME or child:HasTag(CRUCIFIX_NAME)) then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function SpawnVynixuEntity(reverseDirection, originalModel, originalPart)
+	while spawnerLoading do
+		task.wait()
+	end
+
+	if not Spawner then
+		warn("[Rebound] Vynixu spawner isn't loaded, can't spawn the entity.")
+		return false
+	end
+
+	local created, spawnerEntity = pcall(function()
+		return Spawner:Create({
+			Entity = {
+				Name = "Rebound",
+				Asset = "12254145022",
+				HeightOffset = 0
+			},
+			Lights = {
+				Flicker = {
+					Enabled = false,
+					Duration = 1
+				},
+				Shatter = true,
+				Repair = false
+			},
+			Earthquake = {
+				Enabled = true
+			},
+			CameraShake = {
+				Enabled = true,
+				Range = 100,
+				Values = {1.5, 20, 0.1, 1}
+			},
+			Movement = {
+				Speed = 100,
+				Delay = 0,
+				Reversed = not reverseDirection
+			},
+			Rebounding = {
+				Enabled = true,
+				Type = "Ambush",
+				Min = 1,
+				Max = 1,
+				Delay = 2
+			},
+			Damage = {
+				Enabled = false,
+				IgnoreHiding = false,
+				Range = 40,
+				Amount = 125
+			},
+			Crucifixion = {
+				Type = "Guiding",
+				Enabled = true,
+				Range = 400,
+				Resist = false,
+				Break = true
+			},
+			Death = {
+				Type = "Guiding",
+				Hints = {"Death", "Hints", "Go", "Here"},
+				Cause = ""
+			}
+		})
+	end)
+
+	if not created or not spawnerEntity then
+		warn("[Rebound] Failed to create the Vynixu entity: " .. tostring(spawnerEntity))
+		return false
+	end
+
+	spawnerEntity:SetCallback("OnSpawned", function()
+		reboundEncounterEnded = true
+		maxRebounds = 0
+
+		if reboundSpawnSound then
+			reboundSpawnSound.PlaybackSpeed = 1.5
+			reboundSpawnSound.TimePosition = 0
+			reboundSpawnSound:Play()
+		end
+
+		local model = spawnerEntity.Model
+
+		if model and originalPart and originalPart.Parent then
+			local reboundPart = model:FindFirstChild("Rebound", true)
+
+			if reboundPart and reboundPart:IsA("BasePart") then
+				model:PivotTo(originalPart.CFrame * reboundPart.CFrame:ToObjectSpace(model:GetPivot()))
+			else
+				model:PivotTo(originalPart.CFrame)
+			end
+		end
+
+		task.delay(0.1, function()
+			if originalModel then
+				originalModel:Destroy()
+			end
+		end)
+	end)
+
+	local ran, runError = pcall(function()
+		spawnerEntity:Run(true)
+	end)
+
+	if not ran then
+		warn("[Rebound] Failed to run the Vynixu entity: " .. tostring(runError))
+		return false
+	end
+
+	return true
 end
 
 local function Move(reverseDirection, isFirstSpawn)
 
-    if not isFirstSpawn then
-        task.wait(1)
-    end
-
-    local s = LoadCustomInstance("12254145022", workspace)
-
-    local val = 30
-    local entity
-    local damageActive = false
-    local jumpscareStarted = false
-
-    if s then
-        s.Parent = workspace
-        entity = s:FindFirstChild("Rebound")
-
-        if entity then
-            print("[Rebound] Entity found: Hello World!")
-
-            local reboundMoveSound = Instance.new("Sound")
-            reboundMoveSound.Name = "ReboundMoveSound"
-            reboundMoveSound.SoundId = GitAud(
-                "https://sourcemirrors.org/hosted/92554-rebound_moving_close.ogg.mp3",
-                "rebound_moving_close"
-            )
-            reboundMoveSound.Parent = entity
-            reboundMoveSound.Volume = 1
-            reboundMoveSound.PlaybackSpeed = 1
-            reboundMoveSound.Looped = true
-            reboundMoveSound.RollOffMaxDistance = 200
-        else
-            s:Destroy()
-            s = nil
-        end
-    end
-
-    local latestRoom = game.ReplicatedStorage.GameData.LatestRoom.Value
-    local targetRoom
-
-    if reverseDirection then
-        local oldestRoomNumber = nil
-
-        for _, room in ipairs(workspace.CurrentRooms:GetChildren()) do
-            local roomNumber = tonumber(room.Name)
-
-            if roomNumber and (not oldestRoomNumber or roomNumber < oldestRoomNumber) then
-                oldestRoomNumber = roomNumber
-                targetRoom = room
-            end
-        end
-    else
-        targetRoom = workspace.CurrentRooms:FindFirstChild(tostring(latestRoom + 1))
-    end
-
-    local roomWaitStart = tick()
-
-    while not targetRoom and tick() - roomWaitStart < 10 do
-        task.wait(0.1)
-
-        latestRoom = game.ReplicatedStorage.GameData.LatestRoom.Value
-
-        if reverseDirection then
-            local oldestRoomNumber = nil
-
-            for _, room in ipairs(workspace.CurrentRooms:GetChildren()) do
-                local roomNumber = tonumber(room.Name)
-
-                if roomNumber and (not oldestRoomNumber or roomNumber < oldestRoomNumber) then
-                    oldestRoomNumber = roomNumber
-                    targetRoom = room
-                end
-            end
-        else
-            targetRoom = workspace.CurrentRooms:FindFirstChild(tostring(latestRoom + 1))
-        end
-    end
-
-    if not targetRoom then
-        warn("[Rebound] Required spawn room could not be found.")
-
-        if s then
-            s:Destroy()
-        end
-
-        return false
-    end
-
-    local spawnPart
-
-    if reverseDirection then
-        spawnPart = targetRoom:FindFirstChild("RoomEntrance")
-    else
-        spawnPart = targetRoom:FindFirstChild("RoomExit")
-    end
-
-    local spawnWaitStart = tick()
-
-    while not spawnPart and tick() - spawnWaitStart < 10 do
-        task.wait(0.1)
-
-        if reverseDirection then
-            spawnPart = targetRoom:FindFirstChild("RoomEntrance")
-        else
-            spawnPart = targetRoom:FindFirstChild("RoomExit")
-        end
-    end
-
-    if not spawnPart then
-        warn("[Rebound] Required spawn part could not be found.")
-
-        if s then
-            s:Destroy()
-        end
-
-        return false
-    end
-
-    if entity then
-        entity.CFrame = spawnPart.CFrame
-    end
-
-    print("[Rebound] Spawned at " .. spawnPart:GetFullName())
-
-    if isFirstSpawn then
-        local Warn = Instance.new("ColorCorrectionEffect", game.Lighting)
-
-        Warn.Name = "ReboundWarn"
-        Warn.TintColor = Color3.fromRGB(65, 138, 255)
-        Warn.Saturation = -0.7
-        Warn.Contrast = 0.2
-
-        game.TweenService:Create(Warn, TweenInfo.new(15), {
-            TintColor = Color3.fromRGB(255, 255, 255),
-            Saturation = 0,
-            Contrast = 0
-        }):Play()
-    end
-
-    local function canSeeTarget(target, size)
-        if not entity then
-            return false
-        end
-
-        local origin = entity.Position
-        local direction = (target.HumanoidRootPart.Position - origin).unit * size
-        local ray = Ray.new(origin, direction)
-        local hit = workspace:FindPartOnRay(ray, entity)
-
-        if hit and hit:IsDescendantOf(target) then
-            return true
-        end
-
-        return false
-    end
-
-    if reverseDirection then
-        task.wait(4)
-    else
-        task.wait(5)
-    end
-
-    local reboundRumble = Instance.new("Sound")
-    reboundRumble.Name = "ReboundRumble"
-    reboundRumble.SoundId = GitAud(
-        "https://sourcemirrors.org/hosted/43577-rebound_rumble.mp3.mpeg.mp3",
-        "rebound_rumble"
-    )
-    reboundRumble.Parent = workspace
-    reboundRumble.Volume = 1
-    reboundRumble.PlaybackSpeed = 1
-    reboundRumble:Play()
-
-    task.spawn(function()
-        while entity ~= nil and entity.Parent ~= nil do
-            task.wait(0.5)
-
-            local v = game.Players.LocalPlayer
-            local character = v.Character
-            local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
-            local root = character and character:FindFirstChild("HumanoidRootPart")
-
-            if humanoid and humanoid.Health > 0 and root then
-                if not character:GetAttribute("Hiding") and canSeeTarget(character, 50) then
-                    damageActive = true
-
-                    while damageActive and entity ~= nil and entity.Parent ~= nil do
-                        character = v.Character
-                        humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
-                        root = character and character:FindFirstChild("HumanoidRootPart")
-
-                        if not humanoid or humanoid.Health <= 0 then
-                            damageActive = false
-                            break
-                        end
-
-                        if character:GetAttribute("Hiding") then
-                            damageActive = false
-                            break
-                        end
-
-                        if not root or not canSeeTarget(character, 50) then
-                            damageActive = false
-                            break
-                        end
-
-                        humanoid.Health = math.max(0, humanoid.Health - 19)
-
-                        if humanoid.Health <= 20 then
-                            damageActive = false
-
-                            if not jumpscareStarted then
-                                jumpscareStarted = true
-
-                                local ReboundJs = Instance.new("ScreenGui")
-                                local Static = Instance.new("ImageLabel")
-                                local Rebound = Instance.new("ImageLabel")
-                                local JSSIZE = Instance.new("ImageLabel")
-
-                                ReboundJs.Name = "ReboundJs"
-                                ReboundJs.Parent = game.Players.LocalPlayer:WaitForChild("PlayerGui")
-
-                                Static.Name = "Static"
-                                Static.Parent = ReboundJs
-                                Static.BackgroundTransparency = 1
-                                Static.Size = UDim2.new(11, 0, 111, 0)
-                                Static.Image = "rbxassetid://236543215"
-                                Static.ImageTransparency = 0.25
-
-                                Rebound.Name = "Rebound"
-                                Rebound.Parent = ReboundJs
-                                Rebound.BackgroundTransparency = 1
-                                Rebound.Position = UDim2.new(0.4866, 0, 0.4793, 0)
-                                Rebound.Size = UDim2.new(0.0267, 0, 0.0387, 0)
-                                Rebound.Image = "rbxassetid://12743630371"
-                                Rebound.ScaleType = Enum.ScaleType.Fit
-
-                                JSSIZE.Name = "JSSIZE"
-                                JSSIZE.Parent = ReboundJs
-                                JSSIZE.BackgroundTransparency = 1
-                                JSSIZE.Position = UDim2.new(-0.586, 0, -1.251, 0)
-                                JSSIZE.Size = UDim2.new(2.128, 0, 3.081, 0)
-                                JSSIZE.Visible = false
-                                JSSIZE.Image = "rbxassetid://12743630371"
-                                JSSIZE.ScaleType = Enum.ScaleType.Fit
-
-                                coroutine.wrap(function()
-                                    local script = Static
-
-                                    while true do
-                                        script.Image = "rbxassetid://236543215"
-                                        task.wait(0.002)
-                                        script.Rotation = 0
-                                        task.wait(0.002)
-                                        script.Rotation = 180
-                                        task.wait(0.002)
-                                        script.Image = "rbxassetid://236777652"
-                                        task.wait(0.002)
-                                        script.Rotation = 0
-                                        task.wait(0.002)
-                                        script.Rotation = 180
-                                        task.wait(0.002)
-                                    end
-                                end)()
-
-                                coroutine.wrap(function()
-                                    local Plr = game.Players.LocalPlayer
-                                    local gui = ReboundJs
-                                    local static = gui.Static
-                                    local jspos = gui.JSSIZE
-
-                                    game.TweenService:Create(gui.Rebound, TweenInfo.new(0.5), {
-                                        Size = jspos.Size,
-                                        Position = jspos.Position
-                                    }):Play()
-
-                                    task.spawn(function()
-                                        game.ReplicatedStorage.GameStats["Player_" .. Plr.Name].Total.DeathCause.Value = "Rebound"
-
-                                        game.ReplicatedStorage.Bricks.DeathHint.OnClientEvent:Fire({
-                                            "You died to who you call Rebound...",
-                                            "He makes his presence known and keeps coming back...",
-                                            "Hide when this happens!"
-                                        })
-                                    end)
-
-                                    task.wait(0.5)
-
-                                    game.TweenService:Create(static, TweenInfo.new(1), {
-                                        ImageTransparency = 1
-                                    }):Play()
-
-                                    game.TweenService:Create(gui.Rebound, TweenInfo.new(0.3), {
-                                        ImageTransparency = 1
-                                    }):Play()
-
-                                    task.wait(1)
-                                    gui:Destroy()
-                                end)()
-                            end
-
-                            break
-                        end
-
-                        task.wait(0.1)
-                    end
-                end
-            end
-
-            if entity and v.Character and v.Character:FindFirstChild("HumanoidRootPart") then
-                if (entity.Position - v.Character.HumanoidRootPart.Position).Magnitude <= val then
-                    camShake:Start()
-                    camShake:ShakeOnce(17, 6, 0.1, 1)
-                end
-            end
-        end
-    end)
-
-    local gruh = workspace.CurrentRooms
-
-    local reboundMoveSound = entity and entity:FindFirstChild("ReboundMoveSound")
-    local firstMovementFinished = false
-
-    if reboundMoveSound then
-        reboundMoveSound.TimePosition = 0
-        reboundMoveSound:Play()
-    end
-
-    local function MoveToRoom(room)
-        if not room or not entity or not entity.Parent then
-            return false
-        end
-
-        local exit = room:FindFirstChild("RoomExit")
-
-        if not exit then
-            return false
-        end
-
-        local tween = game.TweenService:Create(
-            entity,
-            TweenInfo.new(2, Enum.EasingStyle.Sine),
-            {CFrame = exit.CFrame}
-        )
-
-        tween:Play()
-        tween.Completed:Wait()
-
-        if not firstMovementFinished then
-            firstMovementFinished = true
-
-            task.delay(1, function()
-                local Warn = game.Lighting:FindFirstChild("ReboundWarn")
-
-                if Warn then
-                    Warn:Destroy()
-                end
-            end)
-        end
-
-        return true
-    end
-
-    if reverseDirection then
-        local oldestRoomNumber = nil
-
-        for _, room in ipairs(gruh:GetChildren()) do
-            local roomNumber = tonumber(room.Name)
-
-            if roomNumber and (not oldestRoomNumber or roomNumber < oldestRoomNumber) then
-                oldestRoomNumber = roomNumber
-            end
-        end
-
-        local currentRoom = oldestRoomNumber and gruh:FindFirstChild(tostring(oldestRoomNumber))
-
-        while currentRoom and entity and entity.Parent do
-            if not MoveToRoom(currentRoom) then
-                break
-            end
-
-            local nextRoomNumber = tonumber(currentRoom.Name) + 1
-            currentRoom = gruh:FindFirstChild(tostring(nextRoomNumber))
-        end
-    else
-        local currentRoom = gruh:FindFirstChild(tostring(latestRoom))
-
-        while currentRoom and entity and entity.Parent do
-            if not MoveToRoom(currentRoom) then
-                break
-            end
-
-            local nextRoomNumber = tonumber(currentRoom.Name) - 1
-            currentRoom = gruh:FindFirstChild(tostring(nextRoomNumber))
-        end
-    end
-
-    if reboundMoveSound then
-        reboundMoveSound:Stop()
-    end
-
-    if entity then
-        entity.Anchored = false
-        entity.CanCollide = false
-    end
-
-    if s then
-        game.Debris:AddItem(s, 5)
-    end
-
-    return true
+	if not isFirstSpawn then
+		task.wait(1)
+	end
+
+	local s = LoadCustomInstance("12254145022", workspace)
+
+	local val = 30
+	local entity
+	local damageActive = false
+	local jumpscareStarted = false
+
+	if s then
+		s.Parent = workspace
+		entity = s:FindFirstChild("Rebound")
+
+		if entity then
+			print("[Rebound] Entity found: Hello World!")
+
+			local reboundMoveSound = Instance.new("Sound")
+			reboundMoveSound.Name = "ReboundMoveSound"
+			reboundMoveSound.SoundId = GitAud(
+				"https://sourcemirrors.org/hosted/92554-rebound_moving_close.ogg.mp3",
+				"rebound_moving_close"
+			)
+			reboundMoveSound.Parent = entity
+			reboundMoveSound.Volume = 1
+			reboundMoveSound.PlaybackSpeed = 1
+			reboundMoveSound.Looped = true
+			reboundMoveSound.RollOffMaxDistance = 200
+		else
+			s:Destroy()
+			s = nil
+		end
+	end
+
+	local latestRoom = game.ReplicatedStorage.GameData.LatestRoom.Value
+	local targetRoom
+
+	if reverseDirection then
+		local oldestRoomNumber = nil
+
+		for _, room in ipairs(workspace.CurrentRooms:GetChildren()) do
+			local roomNumber = tonumber(room.Name)
+
+			if roomNumber and (not oldestRoomNumber or roomNumber < oldestRoomNumber) then
+				oldestRoomNumber = roomNumber
+				targetRoom = room
+			end
+		end
+	else
+		targetRoom = workspace.CurrentRooms:FindFirstChild(tostring(latestRoom + 1))
+	end
+
+	local roomWaitStart = tick()
+
+	while not targetRoom and tick() - roomWaitStart < 10 do
+		task.wait(0.1)
+
+		latestRoom = game.ReplicatedStorage.GameData.LatestRoom.Value
+
+		if reverseDirection then
+			local oldestRoomNumber = nil
+
+			for _, room in ipairs(workspace.CurrentRooms:GetChildren()) do
+				local roomNumber = tonumber(room.Name)
+
+				if roomNumber and (not oldestRoomNumber or roomNumber < oldestRoomNumber) then
+					oldestRoomNumber = roomNumber
+					targetRoom = room
+				end
+			end
+		else
+			targetRoom = workspace.CurrentRooms:FindFirstChild(tostring(latestRoom + 1))
+		end
+	end
+
+	if not targetRoom then
+		warn("[Rebound] Required spawn room could not be found.")
+
+		if s then
+			s:Destroy()
+		end
+
+		return false
+	end
+
+	local spawnPart
+
+	if reverseDirection then
+		spawnPart = targetRoom:FindFirstChild("RoomEntrance")
+	else
+		spawnPart = targetRoom:FindFirstChild("RoomExit")
+	end
+
+	local spawnWaitStart = tick()
+
+	while not spawnPart and tick() - spawnWaitStart < 10 do
+		task.wait(0.1)
+
+		if reverseDirection then
+			spawnPart = targetRoom:FindFirstChild("RoomEntrance")
+		else
+			spawnPart = targetRoom:FindFirstChild("RoomExit")
+		end
+	end
+
+	if not spawnPart then
+		warn("[Rebound] Required spawn part could not be found.")
+
+		if s then
+			s:Destroy()
+		end
+
+		return false
+	end
+
+	if entity then
+		entity.CFrame = spawnPart.CFrame
+	end
+
+	print("[Rebound] Spawned at " .. spawnPart:GetFullName())
+
+	if isFirstSpawn then
+		local Warn = Instance.new("ColorCorrectionEffect", game.Lighting)
+
+		Warn.Name = "ReboundWarn"
+		Warn.TintColor = Color3.fromRGB(65, 138, 255)
+		Warn.Saturation = -0.7
+		Warn.Contrast = 0.2
+
+		game.TweenService:Create(Warn, TweenInfo.new(15), {
+			TintColor = Color3.fromRGB(255, 255, 255),
+			Saturation = 0,
+			Contrast = 0
+		}):Play()
+	end
+
+	local function canSeeTarget(target, size)
+		if not entity then
+			return false
+		end
+
+		local origin = entity.Position
+		local direction = (target.HumanoidRootPart.Position - origin).unit * size
+		local ray = Ray.new(origin, direction)
+		local hit = workspace:FindPartOnRay(ray, entity)
+
+		if hit and hit:IsDescendantOf(target) then
+			return true
+		end
+
+		return false
+	end
+
+	if reverseDirection then
+		task.wait(4)
+	else
+		task.wait(5)
+	end
+
+	local reboundRumble = Instance.new("Sound")
+	reboundRumble.Name = "ReboundRumble"
+	reboundRumble.SoundId = GitAud(
+		"https://sourcemirrors.org/hosted/43577-rebound_rumble.mp3.mpeg.mp3",
+		"rebound_rumble"
+	)
+	reboundRumble.Parent = workspace
+	reboundRumble.Volume = 1
+	reboundRumble.PlaybackSpeed = 1
+	reboundRumble:Play()
+
+	task.spawn(function()
+		while entity ~= nil and entity.Parent ~= nil do
+			task.wait(0.5)
+
+			local v = game.Players.LocalPlayer
+			local character = v.Character
+			local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+
+			if humanoid and humanoid.Health > 0 and root then
+				if not character:GetAttribute("Hiding") and not IsHoldingCrucifix(character) and canSeeTarget(character, 50) then
+					damageActive = true
+
+					while damageActive and entity ~= nil and entity.Parent ~= nil do
+						character = v.Character
+						humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+						root = character and character:FindFirstChild("HumanoidRootPart")
+
+						if not humanoid or humanoid.Health <= 0 then
+							damageActive = false
+							break
+						end
+
+						if character:GetAttribute("Hiding") then
+							damageActive = false
+							break
+						end
+
+						if IsHoldingCrucifix(character) then
+							damageActive = false
+							break
+						end
+
+						if not root or not canSeeTarget(character, 50) then
+							damageActive = false
+							break
+						end
+
+						humanoid.Health = math.max(0, humanoid.Health - 19)
+
+						if humanoid.Health <= 0 then
+							damageActive = false
+
+							if not jumpscareStarted then
+								jumpscareStarted = true
+
+								local ReboundJs = Instance.new("ScreenGui")
+								local Static = Instance.new("ImageLabel")
+								local Rebound = Instance.new("ImageLabel")
+								local JSSIZE = Instance.new("ImageLabel")
+
+								ReboundJs.Name = "ReboundJs"
+								ReboundJs.Parent = game.Players.LocalPlayer:WaitForChild("PlayerGui")
+
+								Static.Name = "Static"
+								Static.Parent = ReboundJs
+								Static.BackgroundTransparency = 1
+								Static.Size = UDim2.new(11, 0, 111, 0)
+								Static.Image = "rbxassetid://236543215"
+								Static.ImageTransparency = 0.25
+								Static.ImageColor3 = Color3.fromRGB(0, 255, 255)
+
+								Rebound.Name = "Rebound"
+								Rebound.Parent = ReboundJs
+								Rebound.BackgroundTransparency = 1
+								Rebound.Position = UDim2.new(0.4866, 0, 0.4793, 0)
+								Rebound.Size = UDim2.new(0.0267, 0, 0.0387, 0)
+								Rebound.Image = "rbxassetid://12743630371"
+								Rebound.ScaleType = Enum.ScaleType.Fit
+
+								JSSIZE.Name = "JSSIZE"
+								JSSIZE.Parent = ReboundJs
+								JSSIZE.BackgroundTransparency = 1
+								JSSIZE.Position = UDim2.new(-0.586, 0, -1.251, 0)
+								JSSIZE.Size = UDim2.new(2.128, 0, 3.081, 0)
+								JSSIZE.Visible = false
+								JSSIZE.Image = "rbxassetid://12743630371"
+								JSSIZE.ScaleType = Enum.ScaleType.Fit
+
+								coroutine.wrap(function()
+									local script = Static
+
+									while ReboundJs.Parent do
+										script.Image = "rbxassetid://236543215"
+										task.wait(0.002)
+										script.Rotation = 0
+										task.wait(0.002)
+										script.Rotation = 180
+										task.wait(0.002)
+										script.Image = "rbxassetid://236777652"
+										task.wait(0.002)
+										script.Rotation = 0
+										task.wait(0.002)
+										script.Rotation = 180
+										task.wait(0.002)
+									end
+								end)()
+
+								coroutine.wrap(function()
+									local Plr = game.Players.LocalPlayer
+									local gui = ReboundJs
+									local static = gui.Static
+									local jspos = gui.JSSIZE
+
+									game.TweenService:Create(gui.Rebound, TweenInfo.new(0.5), {
+										Size = jspos.Size,
+										Position = jspos.Position
+									}):Play()
+
+									task.spawn(function()
+										game.ReplicatedStorage.GameStats["Player_" .. Plr.Name].Total.DeathCause.Value = "Rebound"
+
+										game.ReplicatedStorage.Bricks.DeathHint.OnClientEvent:Fire({
+											"You died to who you call Rebound...",
+											"He makes his presence known and keeps coming back...",
+											"Hide when this happens!"
+										})
+									end)
+
+									task.wait(0.5)
+
+									game.TweenService:Create(static, TweenInfo.new(1), {
+										ImageTransparency = 1
+									}):Play()
+
+									game.TweenService:Create(gui.Rebound, TweenInfo.new(0.3), {
+										ImageTransparency = 1
+									}):Play()
+
+									task.wait(1)
+									gui:Destroy()
+								end)()
+							end
+
+							break
+						end
+
+						task.wait(0.1)
+					end
+				end
+			end
+
+			if entity and v.Character and v.Character:FindFirstChild("HumanoidRootPart") then
+				if (entity.Position - v.Character.HumanoidRootPart.Position).Magnitude <= val then
+					camShake:Start()
+					camShake:ShakeOnce(17, 6, 0.1, 1)
+				end
+			end
+		end
+	end)
+
+	task.spawn(function()
+		local localPlayer = game.Players.LocalPlayer
+		local heldSince = nil
+
+		while entity ~= nil and entity.Parent ~= nil do
+			task.wait()
+
+			local character = localPlayer.Character
+			local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+
+			local requirementsMet = humanoid ~= nil
+				and humanoid.Health > 0
+				and root ~= nil
+				and not character:GetAttribute("Hiding")
+				and canSeeTarget(character, 50)
+
+			if requirementsMet and IsHoldingCrucifix(character) then
+				heldSince = heldSince or os.clock()
+
+				if os.clock() - heldSince >= CRUCIFIX_HOLD_TIME then
+					SpawnVynixuEntity(reverseDirection, s, entity)
+					break
+				end
+			else
+				heldSince = nil
+			end
+		end
+	end)
+
+	local gruh = workspace.CurrentRooms
+
+	local reboundMoveSound = entity and entity:FindFirstChild("ReboundMoveSound")
+	local firstMovementFinished = false
+
+	if reboundMoveSound then
+		reboundMoveSound.TimePosition = 0
+		reboundMoveSound:Play()
+	end
+
+	local function MoveToRoom(room)
+		if not room or not entity or not entity.Parent then
+			return false
+		end
+
+		local exit = room:FindFirstChild("RoomExit")
+
+		if not exit then
+			return false
+		end
+
+		local tween = game.TweenService:Create(
+			entity,
+			TweenInfo.new(2, Enum.EasingStyle.Sine),
+			{CFrame = exit.CFrame}
+		)
+
+		local finished = false
+		local connection = tween.Completed:Connect(function()
+			finished = true
+		end)
+
+		tween:Play()
+
+		while not finished and entity.Parent do
+			task.wait()
+		end
+
+		connection:Disconnect()
+
+		if not entity.Parent then
+			return false
+		end
+
+		if not firstMovementFinished then
+			firstMovementFinished = true
+
+			task.delay(1, function()
+				local Warn = game.Lighting:FindFirstChild("ReboundWarn")
+
+				if Warn then
+					Warn:Destroy()
+				end
+			end)
+		end
+
+		return true
+	end
+
+	if reverseDirection then
+		local oldestRoomNumber = nil
+
+		for _, room in ipairs(gruh:GetChildren()) do
+			local roomNumber = tonumber(room.Name)
+
+			if roomNumber and (not oldestRoomNumber or roomNumber < oldestRoomNumber) then
+				oldestRoomNumber = roomNumber
+			end
+		end
+
+		local currentRoom = oldestRoomNumber and gruh:FindFirstChild(tostring(oldestRoomNumber))
+
+		while currentRoom and entity and entity.Parent do
+			if not MoveToRoom(currentRoom) then
+				break
+			end
+
+			local nextRoomNumber = tonumber(currentRoom.Name) + 1
+			currentRoom = gruh:FindFirstChild(tostring(nextRoomNumber))
+		end
+	else
+		local currentRoom = gruh:FindFirstChild(tostring(latestRoom))
+
+		while currentRoom and entity and entity.Parent do
+			if not MoveToRoom(currentRoom) then
+				break
+			end
+
+			local nextRoomNumber = tonumber(currentRoom.Name) - 1
+			currentRoom = gruh:FindFirstChild(tostring(nextRoomNumber))
+		end
+	end
+
+	if reboundMoveSound then
+		reboundMoveSound:Stop()
+	end
+
+	if entity and entity.Parent then
+		entity.Anchored = false
+		entity.CanCollide = false
+	end
+
+	if s then
+		game.Debris:AddItem(s, 5)
+	end
+
+	return true
 end
 
 local function Rebound()
-    camShake:Start()
-    camShake:ShakeOnce(10, 3, 0.1, 6, 2, 0.5)
+	camShake:Start()
+	camShake:ShakeOnce(10, 3, 0.1, 6, 2, 0.5)
 
-    pcall(function()
-        Move(false, true)
-    end)
+	pcall(function()
+		Move(false, true)
+	end)
 
-    while maxRebounds > 0 do
-        game.ReplicatedStorage.GameData.LatestRoom.Changed:Wait()
+	while maxRebounds > 0 and not reboundEncounterEnded do
+		local currentLatestRoom = game.ReplicatedStorage.GameData.LatestRoom.Value
 
-        pcall(function()
-            Move(maxRebounds % 2 == 1, false)
-        end)
+		while game.ReplicatedStorage.GameData.LatestRoom.Value == currentLatestRoom
+			and not reboundEncounterEnded do
+			task.wait(0.1)
+		end
 
-        maxRebounds = maxRebounds - 1
-    end
+		if reboundEncounterEnded then
+			break
+		end
+
+		pcall(function()
+			Move(maxRebounds % 2 == 1, false)
+		end)
+
+		maxRebounds = maxRebounds - 1
+	end
 end
 
 pcall(Rebound)
