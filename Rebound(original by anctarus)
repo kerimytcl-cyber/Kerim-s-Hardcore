@@ -10,10 +10,9 @@ local function CustomGitSound(soundlink, vol, filename)
 	local sound = Instance.new("Sound")
 	sound.SoundId = GitAud(soundlink, filename)
 	sound.Parent = workspace
-	sound.Name = "reboundspawn"
+	sound.Name = filename
 	sound.Volume = vol or 1
 	sound.PlaybackSpeed = 1
-	sound:Play()
 	return sound
 end
 
@@ -24,29 +23,34 @@ local reboundSpawnSound = CustomGitSound(
 )
 
 
-
 local maxRebounds = 3
 local reboundEncounterEnded = false
+local crucifixTriggered = false
 
 local CRUCIFIX_NAME = "Crucifix"
 local CRUCIFIX_HOLD_TIME = 0.25
 
-local Spawner
-local spawnerLoading = true
+getgenv().VynixuEntitySpawnerV2 = nil
 
-task.spawn(function()
-	local ok, result = pcall(function()
-		return loadstring(game:HttpGet("https://raw.githubusercontent.com/RegularVynixu/DOORS-Entity-Spawner-V2/main/init.luau"))()
-	end)
+local spawnerSource = game:HttpGet("https://raw.githubusercontent.com/RegularVynixu/DOORS-Entity-Spawner-V2/main/init.luau")
 
-	if ok then
-		Spawner = result
-	else
-		warn("[Rebound] Failed to load Vynixu spawner: " .. tostring(result))
-	end
+local crucifixAnchor = "local function IsPlayerProtected(): boolean"
+local crucifixAnchorPosition = string.find(spawnerSource, crucifixAnchor, 1, true)
 
-	spawnerLoading = false
-end)
+if not crucifixAnchorPosition then
+	error("Could not find the CrucifixEntity export location")
+end
+
+spawnerSource =
+	string.sub(spawnerSource, 1, crucifixAnchorPosition - 1)
+	.. "Module.CrucifixEntity = CrucifixEntity\n\n"
+	.. string.sub(spawnerSource, crucifixAnchorPosition)
+
+local Spawner = loadstring(spawnerSource)()
+
+if typeof(Spawner.CrucifixEntity) ~= "function" then
+	error("CrucifixEntity export failed")
+end
 
 local cameraShaker = require(game.ReplicatedStorage.CameraShaker)
 local camera = workspace.CurrentCamera
@@ -92,14 +96,18 @@ local function IsHoldingCrucifix(character)
 end
 
 local function SpawnVynixuEntity(reverseDirection, originalModel, originalPart)
-	while spawnerLoading do
-		task.wait()
-	end
-
-	if not Spawner then
-		warn("[Rebound] Vynixu spawner isn't loaded, can't spawn the entity.")
+	if crucifixTriggered then
 		return false
 	end
+
+	if not originalPart or not originalPart.Parent then
+		warn("[Rebound] Original Rebound part is unavailable.")
+		return false
+	end
+
+	crucifixTriggered = true
+
+	local originalCFrame = originalPart.CFrame
 
 	local created, spawnerEntity = pcall(function()
 		return Spawner:Create({
@@ -125,8 +133,8 @@ local function SpawnVynixuEntity(reverseDirection, originalModel, originalPart)
 				Values = {1.5, 20, 0.1, 1}
 			},
 			Movement = {
-				Speed = 100,
-				Delay = 0,
+				Speed = 999,
+				Delay = 1,
 				Reversed = not reverseDirection
 			},
 			Rebounding = {
@@ -134,35 +142,77 @@ local function SpawnVynixuEntity(reverseDirection, originalModel, originalPart)
 				Type = "Ambush",
 				Min = 1,
 				Max = 1,
-				Delay = 2
+				Delay = 0
 			},
 			Damage = {
 				Enabled = false,
 				IgnoreHiding = false,
-				Range = 40,
+				Range = 40000,
 				Amount = 125
 			},
 			Crucifixion = {
 				Type = "Guiding",
 				Enabled = true,
-				Range = 400,
+				Range = 4000,
 				Resist = false,
 				Break = true
-			},
-			Death = {
-				Type = "Guiding",
-				Hints = {"Death", "Hints", "Go", "Here"},
-				Cause = ""
 			}
 		})
 	end)
 
 	if not created or not spawnerEntity then
-		warn("[Rebound] Failed to create the Vynixu entity: " .. tostring(spawnerEntity))
+		crucifixTriggered = false
+		warn("[Rebound] Failed to create Vynixu entity: " .. tostring(spawnerEntity))
 		return false
 	end
 
+	spawnerEntity.Debug.CrucifixionOverwrite = function()
+		print("[Rebound] Crucifix override invoked.")
+
+		task.spawn(function()
+			local success, result = pcall(function()
+				Spawner.CrucifixEntity(spawnerEntity)
+			end)
+
+			if not success then
+				warn("[Rebound] Crucifix effect failed: " .. tostring(result))
+			end
+		end)
+	end
+
 	spawnerEntity:SetCallback("OnSpawned", function()
+		local model = spawnerEntity.Model
+
+		if not model or not model.Parent then
+			warn("[Rebound] Spawned model is missing.")
+			return
+		end
+
+		local reboundPart = model:FindFirstChild("Rebound", true)
+
+		if not reboundPart or not reboundPart:IsA("BasePart") then
+			warn("[Rebound] Couldn't find the Rebound BasePart.")
+			return
+		end
+
+		local offset = model:GetPivot():ToObjectSpace(reboundPart.CFrame)
+		local targetPivot = originalCFrame * offset:Inverse()
+
+		local teleported, teleportError = pcall(function()
+			model:PivotTo(targetPivot)
+		end)
+
+		if not teleported then
+			warn("[Rebound] Teleport failed: " .. tostring(teleportError))
+			return
+		end
+
+		task.wait()
+
+		print("[Rebound] Teleport completed.")
+		print("[Rebound] Target position: " .. tostring(originalCFrame.Position))
+		print("[Rebound] Actual position: " .. tostring(reboundPart.Position))
+
 		reboundEncounterEnded = true
 		maxRebounds = 0
 
@@ -172,23 +222,12 @@ local function SpawnVynixuEntity(reverseDirection, originalModel, originalPart)
 			reboundSpawnSound:Play()
 		end
 
-		local model = spawnerEntity.Model
-
-		if model and originalPart and originalPart.Parent then
-			local reboundPart = model:FindFirstChild("Rebound", true)
-
-			if reboundPart and reboundPart:IsA("BasePart") then
-				model:PivotTo(originalPart.CFrame * reboundPart.CFrame:ToObjectSpace(model:GetPivot()))
-			else
-				model:PivotTo(originalPart.CFrame)
-			end
+		if originalModel and originalModel.Parent then
+			originalModel:Destroy()
+			print("[Rebound] Original model destroyed.")
 		end
 
-		task.delay(0.1, function()
-			if originalModel then
-				originalModel:Destroy()
-			end
-		end)
+		spawnerEntity.Debug.CrucifixionOverwrite()
 	end)
 
 	local ran, runError = pcall(function()
@@ -196,7 +235,8 @@ local function SpawnVynixuEntity(reverseDirection, originalModel, originalPart)
 	end)
 
 	if not ran then
-		warn("[Rebound] Failed to run the Vynixu entity: " .. tostring(runError))
+		crucifixTriggered = false
+		warn("[Rebound] Failed to run Vynixu entity: " .. tostring(runError))
 		return false
 	end
 
@@ -347,8 +387,14 @@ local function Move(reverseDirection, isFirstSpawn)
 			return false
 		end
 
+		local root = target:FindFirstChild("HumanoidRootPart")
+
+		if not root then
+			return false
+		end
+
 		local origin = entity.Position
-		local direction = (target.HumanoidRootPart.Position - origin).unit * size
+		local direction = (root.Position - origin).Unit * size
 		local ray = Ray.new(origin, direction)
 		local hit = workspace:FindPartOnRay(ray, entity)
 
@@ -377,7 +423,7 @@ local function Move(reverseDirection, isFirstSpawn)
 	reboundRumble:Play()
 
 	task.spawn(function()
-		while entity ~= nil and entity.Parent ~= nil do
+		while entity ~= nil and entity.Parent ~= nil and not reboundEncounterEnded do
 			task.wait(0.5)
 
 			local v = game.Players.LocalPlayer
@@ -389,7 +435,7 @@ local function Move(reverseDirection, isFirstSpawn)
 				if not character:GetAttribute("Hiding") and not IsHoldingCrucifix(character) and canSeeTarget(character, 50) then
 					damageActive = true
 
-					while damageActive and entity ~= nil and entity.Parent ~= nil do
+					while damageActive and entity ~= nil and entity.Parent ~= nil and not reboundEncounterEnded do
 						character = v.Character
 						humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
 						root = character and character:FindFirstChild("HumanoidRootPart")
@@ -421,6 +467,17 @@ local function Move(reverseDirection, isFirstSpawn)
 
 							if not jumpscareStarted then
 								jumpscareStarted = true
+
+								local jumpscareSound = Instance.new("Sound")
+								jumpscareSound.Name = "ReboundJumpscareSound"
+								jumpscareSound.SoundId = GitAud(
+									"https://sourcemirrors.org/hosted/90592-reboundremakejumpscare.mp3.mpeg.mp3",
+									"rebound_remake_jumpscare"
+								)
+								jumpscareSound.Volume = 1
+								jumpscareSound.PlaybackSpeed = 1
+								jumpscareSound.Parent = workspace
+								jumpscareSound:Play()
 
 								local ReboundJs = Instance.new("ScreenGui")
 								local Static = Instance.new("ImageLabel")
@@ -456,20 +513,18 @@ local function Move(reverseDirection, isFirstSpawn)
 								JSSIZE.ScaleType = Enum.ScaleType.Fit
 
 								coroutine.wrap(function()
-									local script = Static
-
 									while ReboundJs.Parent do
-										script.Image = "rbxassetid://236543215"
+										Static.Image = "rbxassetid://236543215"
 										task.wait(0.002)
-										script.Rotation = 0
+										Static.Rotation = 0
 										task.wait(0.002)
-										script.Rotation = 180
+										Static.Rotation = 180
 										task.wait(0.002)
-										script.Image = "rbxassetid://236777652"
+										Static.Image = "rbxassetid://236777652"
 										task.wait(0.002)
-										script.Rotation = 0
+										Static.Rotation = 0
 										task.wait(0.002)
-										script.Rotation = 180
+										Static.Rotation = 180
 										task.wait(0.002)
 									end
 								end)()
@@ -531,7 +586,7 @@ local function Move(reverseDirection, isFirstSpawn)
 		local localPlayer = game.Players.LocalPlayer
 		local heldSince = nil
 
-		while entity ~= nil and entity.Parent ~= nil do
+		while entity ~= nil and entity.Parent ~= nil and not reboundEncounterEnded do
 			task.wait()
 
 			local character = localPlayer.Character
@@ -568,7 +623,7 @@ local function Move(reverseDirection, isFirstSpawn)
 	end
 
 	local function MoveToRoom(room)
-		if not room or not entity or not entity.Parent then
+		if not room or not entity or not entity.Parent or reboundEncounterEnded then
 			return false
 		end
 
@@ -591,13 +646,17 @@ local function Move(reverseDirection, isFirstSpawn)
 
 		tween:Play()
 
-		while not finished and entity.Parent do
+		while not finished and entity.Parent and not reboundEncounterEnded do
 			task.wait()
+		end
+
+		if reboundEncounterEnded then
+			tween:Cancel()
 		end
 
 		connection:Disconnect()
 
-		if not entity.Parent then
+		if not entity.Parent or reboundEncounterEnded then
 			return false
 		end
 
@@ -629,7 +688,7 @@ local function Move(reverseDirection, isFirstSpawn)
 
 		local currentRoom = oldestRoomNumber and gruh:FindFirstChild(tostring(oldestRoomNumber))
 
-		while currentRoom and entity and entity.Parent do
+		while currentRoom and entity and entity.Parent and not reboundEncounterEnded do
 			if not MoveToRoom(currentRoom) then
 				break
 			end
@@ -640,7 +699,7 @@ local function Move(reverseDirection, isFirstSpawn)
 	else
 		local currentRoom = gruh:FindFirstChild(tostring(latestRoom))
 
-		while currentRoom and entity and entity.Parent do
+		while currentRoom and entity and entity.Parent and not reboundEncounterEnded do
 			if not MoveToRoom(currentRoom) then
 				break
 			end
@@ -692,6 +751,12 @@ local function Rebound()
 
 		maxRebounds = maxRebounds - 1
 	end
+end
+
+if reboundSpawnSound then
+	reboundSpawnSound.PlaybackSpeed = 1
+	reboundSpawnSound.TimePosition = 0
+	reboundSpawnSound:Play()
 end
 
 pcall(Rebound)
